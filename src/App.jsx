@@ -9,7 +9,6 @@ import VendedorView from "./components/Vendedor/VendedorView";
 import ExpedicionView from "./components/Expedicion/ExpedicionView";
 import DevolucionesView from "./components/Devoluciones/DevolucionesView";
 import CajaView from "./components/Caja/CajaView";
-import CajaNotasCredito from "./components/Devoluciones/CajaNotasCredito";
 import AdminPanel from "./components/Admin/AdminPanel";
 import MetricasView from "./components/Metricas/MetricasView";
 import FormularioPedido from "./components/Pedidos/FormularioPedido";
@@ -19,7 +18,21 @@ import SeccionSegura from "./components/Validacion/SeccionSegura";
 import AvisosToast from "./components/Avisos/AvisosToast";
 import useAvisosPedidos from "./hooks/useAvisosPedidos";
 
-// Sección en prueba (solo administrador): se descarga recién cuando se entra a ella
+// Nombre de cada sección, para el aviso cuando algo falla
+const NOMBRE_PAGINA = {
+  vendedor: "Pedidos",
+  expedicion: "Expedición",
+  presupuestos: "Presupuestos",
+  estadisticas_presupuestos: "Estadísticas",
+  objetivo: "Objetivo",
+  devoluciones: "Devoluciones",
+  caja: "Caja",
+  admin: "Administrador",
+  metricas: "Métricas",
+  validar_salidas: "Validar salidas",
+};
+
+// Se descarga recién cuando se entra a ella
 const ValidarSalidasView = lazy(
   () => import("./components/Validacion/ValidarSalidasView"),
 );
@@ -53,6 +66,17 @@ function AppShell() {
   const [mostrarFormulario, setMostrarFormulario] = useState(false);
   const [notifActivas, setNotifActivas] = useState(false);
   const [refrescarKey, setRefrescarKey] = useState(0);
+
+  // Al tocar un aviso del sistema, la app va a la sección del aviso
+  useEffect(() => {
+    const abrir = (e) => {
+      if (!e.detail) return;
+      setPagina(e.detail);
+      setBusqueda("");
+    };
+    window.addEventListener("maestro-abrir-pagina", abrir);
+    return () => window.removeEventListener("maestro-abrir-pagina", abrir);
+  }, []);
 
   useEffect(() => {
     if (perfil && !pagina) {
@@ -163,6 +187,8 @@ function AppShell() {
         />
 
         <main style={{ flex: 1 }}>
+          {/* Si una sección falla, se muestra un aviso en su lugar y el resto sigue andando */}
+          <SeccionSegura key={pagina} nombre={NOMBRE_PAGINA[pagina]}>
           {pagina === "vendedor" && (
             <VendedorView
               busqueda={busqueda}
@@ -198,32 +224,32 @@ function AppShell() {
           {pagina === "objetivo" && <ObjetivoView />}
           {/* Devoluciones / notas de crédito: en prueba, solo el administrador */}
           {pagina === "devoluciones" && esAdmin && <DevolucionesView />}
-          {pagina === "notas_credito" && esAdmin && <CajaNotasCredito />}
           {pagina === "caja" && <CajaView />}
           {pagina === "admin" && <AdminPanel />}
           {pagina === "metricas" && <MetricasView />}
-          {pagina === "validar_salidas" && esAdmin && (
-            <SeccionSegura nombre="Validar salidas">
-              <ValidarSalidasView />
-            </SeccionSegura>
-          )}
+          {pagina === "validar_salidas" && esAdmin && <ValidarSalidasView />}
+          </SeccionSegura>
         </main>
       </div>
 
-      <AvisosToast
-        carteles={carteles}
-        onCerrar={cerrarCartel}
-        onVer={(c) => {
-          cerrarCartel(c.id);
-          cambiarPagina(c.tipo === "espera" ? "expedicion" : "vendedor");
-        }}
-      />
+      <SeccionSegura nombre="Avisos" silencioso>
+        <AvisosToast
+          carteles={carteles}
+          onCerrar={cerrarCartel}
+          onVer={(c) => {
+            cerrarCartel(c.id);
+            cambiarPagina(c.tipo === "espera" ? "expedicion" : "vendedor");
+          }}
+        />
+      </SeccionSegura>
 
       {mostrarFormulario && (
-        <FormularioPedido
-          onClose={() => setMostrarFormulario(false)}
-          onSuccess={() => setRefrescarKey((k) => k + 1)}
-        />
+        <SeccionSegura nombre="Nuevo pedido" onCerrar={() => setMostrarFormulario(false)}>
+          <FormularioPedido
+            onClose={() => setMostrarFormulario(false)}
+            onSuccess={() => setRefrescarKey((k) => k + 1)}
+          />
+        </SeccionSegura>
       )}
     </div>
   );
@@ -233,7 +259,10 @@ export default function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <AppShell />
+        {/* Último recurso: si falla algo de toda la pantalla, aviso en vez de pantalla en blanco */}
+        <SeccionSegura nombre="La aplicación" pantallaCompleta>
+          <AppShell />
+        </SeccionSegura>
       </AuthProvider>
     </ThemeProvider>
   );

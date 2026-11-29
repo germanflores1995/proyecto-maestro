@@ -4,6 +4,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { leerAvisos } from "../lib/preferenciaAvisos";
 import { reproducir } from "../utils/sonidos";
 import { limpiarCliente } from "../utils/ordenar";
+import { mostrarAvisoSistema, prepararAvisosSistema } from "../lib/avisoSistema";
 
 const CADA_MS = 45000; // revisión de respaldo, por si se pierde algún aviso en tiempo real
 const DURACION_CARTEL_MS = 15000;
@@ -51,19 +52,7 @@ export default function useAvisosPedidos() {
     let ultimoSonido = { espera: 0, listo: 0 };
     let vivo = true;
 
-    const avisarSistema = (titulo, cuerpo, tag) => {
-      if (document.visibilityState !== "hidden") return;
-      if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-      try {
-        const aviso = new Notification(titulo, { body: cuerpo, tag, icon: "/logo.png" });
-        aviso.onclick = () => {
-          window.focus();
-          aviso.close();
-        };
-      } catch {
-        /* el navegador no permitió mostrar el aviso */
-      }
-    };
+    prepararAvisosSistema();
 
     const avisar = (tipo, p) => {
       if (!leerAvisos()) return;
@@ -73,17 +62,26 @@ export default function useAvisosPedidos() {
         reproducir(tipo === "espera" ? "timbre" : "doble");
       }
       const cliente = limpiarCliente(p.cliente_nombre) || "";
-      // Cada vez que suena el aviso también se muestra el cartel
-      const id = `${tipo}-${p.id}-${ahora}`;
-      setCarteles((lista) =>
-        [{ id, tipo, pedidoId: p.id, numero: p.numero_pedido, cliente }, ...lista].slice(0, MAX_CARTELES),
-      );
-      setTimeout(() => cerrar(id), DURACION_CARTEL_MS);
-      avisarSistema(
-        tipo === "listo" ? "Pedido listo para entregar" : "Pedido en espera",
-        `#${p.numero_pedido}${cliente ? ` · ${cliente}` : ""}`,
-        `${tipo}-${p.id}`,
-      );
+      const mostrarCartel = () => {
+        const id = `${tipo}-${p.id}-${ahora}`;
+        setCarteles((lista) =>
+          [{ id, tipo, pedidoId: p.id, numero: p.numero_pedido, cliente }, ...lista].slice(0, MAX_CARTELES),
+        );
+        setTimeout(() => cerrar(id), DURACION_CARTEL_MS);
+      };
+      // Un solo aviso por vez:
+      //  · fuera de la app (otra pestaña, minimizada, detrás de otro programa) → aviso del sistema
+      //  · dentro de la app, o si el navegador no deja mostrar avisos del sistema → el cartel de la app
+      mostrarAvisoSistema({
+        titulo: tipo === "listo" ? "Pedido listo para entregar" : "Pedido en espera",
+        cuerpo: `#${p.numero_pedido}${cliente ? ` · ${cliente}` : ""}`,
+        tag: `${tipo}-${p.id}`,
+        pagina: tipo === "espera" ? "expedicion" : "vendedor",
+      })
+        .then((mostrado) => {
+          if (!mostrado) mostrarCartel();
+        })
+        .catch(mostrarCartel);
     };
 
     const procesar = (p) => {

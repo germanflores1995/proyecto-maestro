@@ -3,8 +3,11 @@
 // La pueden usar el administrador y el encargado de expedición.
 //
 // Acciones:
-//   { accion: "buscar",  texto }    → pedidos vendidos del último año (número o cliente)
-//   { accion: "detalle", odoo_id }  → cabecera y líneas del pedido (como la hoja impresa)
+//   { accion: "buscar",  texto, todos? } → pedidos vendidos del último año (número o cliente);
+//                                          con todos:true, pedidos en cualquier estado (no cancelados)
+//   { accion: "detalle", odoo_id }       → cabecera, domicilio del cliente y líneas del pedido
+//   { accion: "clientes", texto }        → clientes de Odoo por nombre, con domicilio y localidad
+//   { accion: "cliente", id }            → un cliente de Odoo con domicilio y localidad
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -53,6 +56,20 @@ function fechaLimite() {
 
 const fechaIso = (f: string | false) => (f ? f.replace(" ", "T") + "Z" : null);
 
+// Domicilio y localidad del cliente, armados como en la hoja de Odoo
+function datosCliente(p: any) {
+  const domicilio = [p.street, p.street2].filter(Boolean).join(" - ");
+  const provincia = p.state_id?.[1] ? String(p.state_id[1]).replace(/\s*\(AR\)\s*$/, "") : "";
+  const localidad = [p.city, provincia].filter(Boolean).join(" - ");
+  return {
+    cliente_odoo_id: p.id,
+    cliente: p.display_name || p.name || "",
+    domicilio,
+    localidad,
+  };
+}
+const CAMPOS_CLIENTE = ["name", "display_name", "street", "street2", "city", "state_id"];
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return responder({ error: "Method not allowed" }, 405);
@@ -79,7 +96,7 @@ serve(async (req) => {
     }
 
     // ---- 2) Odoo ----
-    const { accion, texto, odoo_id } = await req.json();
+    const { accion, texto, odoo_id, todos, id: idCliente } = await req.json();
 
     const auth = await odooCall("common", "login", [ODOO_DB, ODOO_LOGIN, ODOO_PASSWORD]);
     const uid = auth.result;
@@ -111,7 +128,8 @@ serve(async (req) => {
       // Con el número completo se muestra aunque no esté vendido (para avisar por qué no se puede elegir)
       if (!numeroCompleto) {
         dominio.push(["date_order", ">=", fechaLimite()]);
-        dominio.push(["state", "=", ESTADO_VENDIDO]);
+        if (todos) dominio.push(["state", "!=", "cancel"]);
+        else dominio.push(["state", "=", ESTADO_VENDIDO]);
       }
 
       const r = await ejecutar("sale.order", "search_read", [dominio], {
@@ -130,6 +148,7 @@ serve(async (req) => {
         fecha: fechaIso(o.date_order),
         estado_odoo: o.state,
         vendido: o.state === ESTADO_VENDIDO,
+        cliente_odoo_id: o.partner_id?.[0] ?? null,
       }));
       return responder({ resultados, hay_mas: filas.length > MAX_RESULTADOS });
     }
@@ -163,6 +182,13 @@ serve(async (req) => {
         ],
       });
       if (l.error) return responder({ error: l.error?.data?.message || "Error al leer las líneas" }, 400);
+      // Domicilio y localidad del cliente (para el encabezado de la impresión)
+      let cliente: any = { cliente_odoo_id: pedido.partner_id?.[0] ?? null, domicilio: "", localidad: "" };
+      if (pedido.partner_id?.[0]) {
+        const pc = await ejecutar("res.partner", "read", [[pedido.partner_id[0]]], { fields: CAMPOS_CLIENTE });
+        if (pc.result?.[0]) cliente = datosCliente(pc.result[0]);
+      }
+
       const lineas = (l.result ?? [])
         .filter((x: any) => !x.display_type && x.product_id && x.product_uom_qty > 0)
         .sort((a: any, b: any) => (a.sequence - b.sequence) || (a.id - b.id));
@@ -187,6 +213,9 @@ serve(async (req) => {
           cliente: pedido.partner_id?.[1] ?? "Desconocido",
           monto: pedido.amount_total,
           fecha: fechaIso(pedido.date_order),
+          cliente_odoo_id: cliente.cliente_odoo_id,
+          domicilio: cliente.domicilio,
+          localidad: cliente.localidad,
         },
         lineas: lineas.map((x: any) => ({
           linea_odoo_id: x.id,
@@ -199,6 +228,34 @@ serve(async (req) => {
           total: x.price_total, // con impuestos
         })),
       });
+    }
+
+    // ---------- Buscar clientes por nombre ----------
+    if (accion === "clientes") {
+      const q = String(texto ?? "").trim();
+      if (q.length < 3) return responder({ error: "Escribí al menos 3 letras del cliente" }, 400);
+      const dominio: any[] = [];
+      for (const palabra of q.split(/\s+/)) dominio.push(["display_name", "ilike", palabra]);
+      const r = await ejecutar("res.partner", "search_read", [dominio], {
+        fields: CAMPOS_CLIENTE,
+        limit: MAX_RESULTADOS + 1,
+        order: "display_name asc",
+      });
+      if (r.error) return responder({ error: r.error?.data?.message || "Error al buscar clientes" }, 400);
+      const filas = r.result ?? [];
+      return responder({
+        resultados: filas.slice(0, MAX_RESULTADOS).map(datosCliente),
+        hay_mas: filas.length > MAX_RESULTADOS,
+      });
+    }
+
+    // ---------- Un cliente por id ----------
+    if (accion === "cliente") {
+      const id = Number(idCliente);
+      if (!Number.isInteger(id) || id <= 0) return responder({ error: "Cliente inválido." }, 400);
+      const r = await ejecutar("res.partner", "read", [[id]], { fields: CAMPOS_CLIENTE });
+      if (r.error || !r.result?.[0]) return responder({ error: "No se encontró el cliente en Odoo." }, 404);
+      return responder({ cliente: datosCliente(r.result[0]) });
     }
 
     return responder({ error: "Acción no válida." }, 400);

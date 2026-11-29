@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { Check, X } from "lucide-react";
+import { Check, Printer, X } from "lucide-react";
+import { imprimirComprobante } from "../../lib/imprimir";
+import { BloqueObservaciones } from "./Observaciones";
 import { useAuth } from "../../contexts/AuthContext";
 import { formatearFechaHora } from "../../utils/helpers";
 import {
@@ -81,6 +83,44 @@ function Info({ label, value }) {
   );
 }
 
+// Imprime una nota de crédito con el encabezado de la hoja de Odoo
+export function imprimirNotaCredito(n) {
+  const items = n.items || [];
+  imprimirComprobante({
+    titulo: "NOTA DE CRÉDITO",
+    archivo: "nota_de_credito",
+    numero: n.id,
+    estado: { texto: ESTADOS[n.estado]?.label, clase: n.estado },
+    fecha: n.created_at,
+    pedido: n.numero_pedido,
+    cliente: n.cliente,
+    domicilio: n.cliente_domicilio,
+    localidad: n.cliente_localidad,
+    secciones: [
+      {
+        columnas: [
+          { t: "Cant.", n: true, ancho: "50px" },
+          { t: "Artículo" },
+          { t: "Código", ancho: "70px" },
+          { t: "P.U.", n: true },
+          { t: "Desc.", n: true },
+          { t: "Total", n: true },
+        ],
+        filas: items.map((i) => [
+          cantidadTexto(i.cantidad),
+          i.producto,
+          i.codigo || "",
+          pesosUnitario(i.precio_unitario),
+          Number(i.descuento) ? pesos(i.descuento) : "—",
+          pesos(i.total),
+        ]),
+        totales: [["Total:", pesos(n.total)]],
+      },
+    ],
+    observaciones: n.observaciones,
+  });
+}
+
 // Detalle de una nota de crédito (ventana, igual que el detalle de un pedido)
 export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio }) {
   const { perfil, esAdmin } = useAuth();
@@ -132,6 +172,11 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
               Cliente
             </div>
             <div style={{ fontSize: 16, fontWeight: 800, marginTop: 2 }}>{n.cliente}</div>
+            {(n.cliente_domicilio || n.cliente_localidad) && (
+              <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>
+                {[n.cliente_domicilio, n.cliente_localidad].filter(Boolean).join(" · ")}
+              </div>
+            )}
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 16 }}>
@@ -144,6 +189,8 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
             )}
             <Info label="Total a devolver" value={<span style={{ fontSize: 17, fontWeight: 800, color: "var(--primary)" }}>{pesos(n.total)}</span>} />
           </div>
+
+          <BloqueObservaciones texto={n.observaciones} />
 
           <TablaItems items={n.items} total={n.total} />
 
@@ -188,6 +235,9 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
             <>
               <button className="btn btn-ghost" onClick={onClose}>
                 Cerrar
+              </button>
+              <button className="btn btn-ghost" onClick={() => imprimirNotaCredito(n)}>
+                <Printer size={15} /> Imprimir
               </button>
               {puedeAnular && (
                 <button className="btn btn-ghost" style={{ color: "var(--danger)" }} onClick={() => setConfirmando("anular")}>

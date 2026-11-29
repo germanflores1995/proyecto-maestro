@@ -35,8 +35,6 @@ const ICONO_INFORME = {
   objetivo: Target,
   estadisticas_presupuestos: TrendingUp,
   validar_salidas: ClipboardCheck,
-    devoluciones: Undo2,
-  notas_credito: Wallet,
 };
 
 // Nombre del botón que abre informes y secciones secundarias
@@ -79,6 +77,11 @@ export default function Sidebar({ pagina, setPagina }) {
     navItems.push({ key: "presupuestos", label: "Presupuestos", icon: FileText, badge: porPagina.presupuestos || 0 });
   }
 
+  // Devoluciones (notas de crédito, cambios, rechazadas y Caja): en prueba, solo el administrador
+  if (esAdmin) {
+    navItems.push({ key: "devoluciones", label: "Devoluciones", icon: Undo2, badge: 0 });
+  }
+
   // Solo Caja ve su pantalla en la barra principal; el admin la tiene en "Más"
   if (esCaja && !esAdmin) {
     navItems.push({ key: "caja", label: "Caja", icon: Wallet, badge: 0 });
@@ -104,16 +107,6 @@ export default function Sidebar({ pagina, setPagina }) {
   }
   if (informesVentas.length) grupos.push({ titulo: "Ventas", items: informesVentas });
 
-  // Devoluciones: en prueba, solo el administrador
-  if (esAdmin) {
-    grupos.push({
-      titulo: "Devoluciones",
-      items: [
-        { key: "devoluciones", label: "Nueva devolución" },
-        { key: "notas_credito", label: "Caja · Notas de crédito" },
-      ],
-    });
-  }
   const informesActivo = grupos.some((g) => g.items.some((i) => i.key === pagina));
 
   // Un solo desplegable de la barra superior abierto a la vez: null | "informes" | "campana" | "usuario"

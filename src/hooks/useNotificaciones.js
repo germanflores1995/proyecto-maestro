@@ -3,6 +3,7 @@ import { supabase } from "../lib/supabase";
 import { useAuth } from "../contexts/AuthContext";
 import { cargarConfig, contarAlertas } from "../lib/presupuestosApi";
 import { leerAvisos, guardarAvisos, suscribirAvisos } from "../lib/preferenciaAvisos";
+import { mostrarAvisoSistema } from "../lib/avisoSistema";
 
 const CADA_MS = 60000;
 
@@ -70,28 +71,17 @@ export default function useNotificaciones() {
     // Aviso solo si algo subió respecto de la vez anterior (no en la primera carga)
     const previos = anteriores.current;
     anteriores.current = Object.fromEntries(lista.map((i) => [i.id, i.cantidad]));
-    if (
-      previos &&
-      prefRef.current &&
-      permisoRef.current === "granted" &&
-      document.visibilityState === "hidden"
-    ) {
+    if (previos && prefRef.current) {
       // Los pedidos en espera ya se avisan uno por uno (con sonido) desde useAvisosPedidos
       const subieron = lista.filter((i) => i.id !== "en_espera" && i.cantidad > (previos[i.id] || 0));
       if (subieron.length > 0) {
-        try {
-          const aviso = new Notification("Distribuidora Maestro", {
-            body: subieron.map((i) => `${i.texto}: ${i.cantidad}`).join("\n"),
-            tag: "maestro-avisos",
-            icon: "/logo.png",
-          });
-          aviso.onclick = () => {
-            window.focus();
-            aviso.close();
-          };
-        } catch {
-          /* el navegador no permitió mostrar el aviso */
-        }
+        // Solo aparece si la app no está en primer plano y hay permiso
+        mostrarAvisoSistema({
+          titulo: "Distribuidora Maestro",
+          cuerpo: subieron.map((i) => `${i.texto}: ${i.cantidad}`).join("\n"),
+          tag: "maestro-avisos",
+          pagina: subieron[0].pagina,
+        });
       }
     }
 

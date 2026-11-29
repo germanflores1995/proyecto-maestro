@@ -28,11 +28,12 @@ export async function obtenerPedidoDeOdoo(numeroPedido, odooId = null) {
   }
 }
 
-export async function buscarPedidosOdoo(texto) {
+// excepcion: true → pedidos ya vendidos (carga excepcional, solo administrador)
+export async function buscarPedidosOdoo(texto, { excepcion = false } = {}) {
   try {
     const { data, error } = await supabase.functions.invoke(
       "buscar-pedidos-odoo",
-      { body: { accion: "buscar", texto } },
+      { body: { accion: "buscar", texto, excepcion } },
     );
     if (error) {
       let mensaje = "No se pudo consultar Odoo.";

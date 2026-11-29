@@ -21,6 +21,10 @@ export async function llamarDevolucionesOdoo(body) {
 }
 
 export const buscarPedidosVendidos = (texto) => llamarDevolucionesOdoo({ accion: "buscar", texto });
+// Pedidos en cualquier estado (no cancelados), para la devolución rechazada
+export const buscarPedidosTodos = (texto) => llamarDevolucionesOdoo({ accion: "buscar", texto, todos: true });
+export const buscarClientesOdoo = (texto) => llamarDevolucionesOdoo({ accion: "clientes", texto });
+export const clienteOdoo = (id) => llamarDevolucionesOdoo({ accion: "cliente", id });
 export const detallePedidoOdoo = (odoo_id) => llamarDevolucionesOdoo({ accion: "detalle", odoo_id });
 
 // Lista de notas de crédito con sus productos
@@ -54,12 +58,15 @@ export async function devueltoPorLinea(pedidoOdooId) {
   return { mapa, notasAnteriores: (data || []).length };
 }
 
-export async function crearNotaCredito({ pedido, items }) {
+export async function crearNotaCredito({ pedido, items, observaciones }) {
   const { data, error } = await supabase.rpc("crear_nota_credito", {
     p_pedido_odoo_id: pedido.odoo_id,
     p_numero_pedido: pedido.numero_pedido,
     p_cliente: pedido.cliente,
     p_items: items,
+    p_domicilio: pedido.domicilio || null,
+    p_localidad: pedido.localidad || null,
+    p_observaciones: observaciones || null,
   });
   if (error) throw new Error(error.message);
   return data;
@@ -106,3 +113,42 @@ export const pesosUnitario = (n) => (n === null || n === undefined ? "—" : fmt
 
 export const cantidadTexto = (n) =>
   Number(n).toLocaleString("es-AR", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+
+// ---------- Cambios de mercadería y devoluciones rechazadas ----------
+
+export async function cargarConstancias(tipo) {
+  const { data, error } = await supabase
+    .from("constancias_devolucion")
+    .select("*, items:constancias_devolucion_items(*)")
+    .eq("tipo", tipo)
+    .order("created_at", { ascending: false })
+    .limit(300);
+  if (error) throw new Error(`No se pudieron leer los registros: ${error.message}`);
+  return (data || []).map((c) => ({ ...c, items: [...(c.items || [])].sort((a, b) => a.id - b.id) }));
+}
+
+export async function crearConstancia({ tipo, cliente, items, pedido, observaciones }) {
+  const { data, error } = await supabase.rpc("crear_constancia_devolucion", {
+    p_tipo: tipo,
+    p_cliente: cliente.cliente,
+    p_items: items,
+    p_pedido_odoo_id: pedido?.odoo_id || null,
+    p_numero_pedido: pedido?.numero_pedido || null,
+    p_cliente_odoo_id: cliente.cliente_odoo_id || null,
+    p_domicilio: cliente.domicilio || null,
+    p_localidad: cliente.localidad || null,
+    p_observaciones: observaciones || null,
+  });
+  if (error) throw new Error(error.message);
+  return data;
+}
+
+export async function marcarConstanciaRealizada(id) {
+  const { error } = await supabase.rpc("marcar_constancia_realizada", { p_id: id });
+  if (error) throw new Error(error.message);
+}
+
+export async function anularConstancia(id) {
+  const { error } = await supabase.rpc("anular_constancia_devolucion", { p_id: id });
+  if (error) throw new Error(error.message);
+}

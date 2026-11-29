@@ -5,6 +5,7 @@ import { limpiarCliente } from "../../utils/ordenar";
 import { usePreferencia } from "../../hooks/usePreferencia";
 import { cargarNotasCredito, pesos } from "../../lib/notasCredito";
 import DetalleNotaCredito from "./DetalleNotaCredito";
+import { IconoObservaciones } from "./Observaciones";
 
 // Lista de notas de crédito con el mismo formato que «Mis pedidos»:
 // pestañas con contador, tabla (por defecto) o tarjetas, y el detalle se abre al tocar una nota.
@@ -44,7 +45,7 @@ const TOTAL_ANCHO = COLUMNAS.reduce((a, c) => a + c.ancho, 0);
 export const CSS_NC = `
 .mp-pagina { padding: 20px 20px 60px; max-width: 1400px; margin: 0 auto; }
 .mp-titulo { font-family: Montserrat, sans-serif; font-size: 24px; font-weight: 800; }
-.mp-filtros { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 24px; }
+.mp-filtros { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 18px; }
 .mp-espacio { flex: 1; }
 .nc-vista { display: flex; gap: 2px; background: var(--surface-container); border: 1px solid var(--border); border-radius: 8px; padding: 3px; }
 .nc-vista button { padding: 7px 9px; border-radius: 6px; border: none; background: transparent; color: var(--text-secondary); display: flex; cursor: pointer; }
@@ -73,10 +74,6 @@ export const CSS_NC = `
 @media (max-width: 640px) {
   .mp-pagina { padding: 12px 12px 40px !important; }
   .mp-titulo { font-size: 20px !important; }
-  .mp-cabecera p { font-size: 12.5px !important; }
-  .mp-filtros { gap: 8px !important; margin-bottom: 14px !important; }
-  .mp-espacio { display: none; }
-  .nc-vista { margin-left: auto; }
   .nc-buscar { flex: 1 1 100%; }
   .nc-col-por, .nc-col-estado, .nc-col-fecha, .nc-col-nc, .nc-col-pedido { display: none !important; }
   .nc-tabla { table-layout: auto; }
@@ -280,6 +277,7 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
                     <td className="nc-col-pedido" style={{ fontWeight: 600 }}>{n.numero_pedido}</td>
                     <td className="nc-cli" style={{ fontWeight: 600 }} title={n.cliente}>
                       {cliente}
+                      <IconoObservaciones texto={n.observaciones} />
                       <div className="nc-sub-movil">
                         #{n.numero_pedido} · NC #{n.id} · {formatearFechaHora(fecha)} · {n.items.length} {n.items.length === 1 ? "producto" : "productos"}
                       </div>
@@ -323,6 +321,7 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
                     </span>
                     <h4 style={{ fontFamily: "Montserrat, sans-serif", fontSize: 14.5, fontWeight: 700, marginTop: 2 }}>
                       {limpiarCliente(n.cliente) || n.cliente}
+                      <IconoObservaciones texto={n.observaciones} />
                     </h4>
                     <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
                       {n.creado_por_nombre || "—"} · {n.items.length} {n.items.length === 1 ? "producto" : "productos"}

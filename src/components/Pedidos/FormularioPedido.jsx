@@ -37,6 +37,58 @@ function limpiarCliente(nombre) {
   return (i > 0 ? nombre.slice(0, i) : nombre).trim();
 }
 
+// Pedidos ya cargados en la app (de cualquier usuario y en cualquier estado, menos cancelados).
+// Devuelve un mapa por número de pedido y otro por id de Odoo: { estado, cargado_por }.
+async function consultarYaCargados(numeros, ids) {
+  const porNumero = new Map();
+  const porId = new Map();
+  const { data, error } = await supabase.rpc("pedidos_ya_cargados", {
+    p_numeros: numeros,
+    p_odoo_ids: ids,
+  });
+  if (!error) {
+    (data || []).forEach((d) => {
+      const info = { estado: d.estado, cargado_por: d.cargado_por, numero_pedido: d.numero_pedido };
+      porNumero.set(d.numero_pedido, info);
+      if (d.odoo_id) porId.set(d.odoo_id, info);
+    });
+    return { porNumero, porId };
+  }
+  // Si la consulta nueva todavía no está instalada, se usa la de antes (solo lo que el usuario ve)
+  console.warn("pedidos_ya_cargados no disponible:", error.message);
+  if (numeros.length) {
+    const { data: d1 } = await supabase
+      .from("pedidos")
+      .select("numero_pedido, estado, odoo_id")
+      .in("numero_pedido", numeros)
+      .neq("estado", "cancelado");
+    (d1 || []).forEach((d) => porNumero.set(d.numero_pedido, { estado: d.estado, numero_pedido: d.numero_pedido }));
+  }
+  if (ids.length) {
+    const { data: d2 } = await supabase
+      .from("pedidos")
+      .select("numero_pedido, estado, odoo_id")
+      .in("odoo_id", ids)
+      .neq("estado", "cancelado");
+    (d2 || []).forEach((d) => porId.set(d.odoo_id, { estado: d.estado, numero_pedido: d.numero_pedido }));
+  }
+  return { porNumero, porId };
+}
+
+// "Entregado, por Juan"
+function detalleCargado(info) {
+  const estado = ESTADOS[info?.estado]?.label || info?.estado;
+  return [estado, info?.cargado_por ? `por ${info.cargado_por}` : null].filter(Boolean).join(", ");
+}
+// "Ya cargado (Entregado, por Juan)"
+function textoYaCargado(info) {
+  const d = detalleCargado(info);
+  return d ? `Ya cargado (${d})` : "Ya cargado";
+}
+
+// Fecha de hoy en Argentina, "AAAA-MM-DD"
+const hoyArgentina = () => new Date().toLocaleDateString("en-CA", { timeZone: TZ });
+
 function fechaCorta(fecha) {
   if (!fecha) return "";
   return new Date(fecha).toLocaleDateString("es-AR", {
@@ -48,7 +100,12 @@ function fechaCorta(fecha) {
 }
 
 export default function FormularioPedido({ onClose, onSuccess }) {
-  const { perfil, puedeGestionarPedidos } = useAuth();
+  const { perfil, puedeGestionarPedidos, esAdmin } = useAuth();
+
+  // Carga como excepción (solo administrador): pedidos ya vendidos que entran directo como entregados
+  const [excepcion, setExcepcion] = useState(false);
+  const [fechaEntrega, setFechaEntrega] = useState(hoyArgentina);
+  const [motivoExcepcion, setMotivoExcepcion] = useState("");
 
   const [texto, setTexto] = useState("");
   const [buscando, setBuscando] = useState(false);
@@ -94,40 +151,24 @@ export default function FormularioPedido({ onClose, onSuccess }) {
     setMarcados([]);
     setResultados(null);
 
-    const res = await buscarPedidosOdoo(q);
+    const res = await buscarPedidosOdoo(q, { excepcion });
     if (!res || res.error || !res.resultados) {
       setError(res?.error || "No se pudo consultar Odoo.");
       setBuscando(false);
       return;
     }
 
-    // Marcar los que ya están cargados y activos en la app (por número o por id interno de Odoo,
-    // así también se detecta un pedido cargado con su nombre anterior)
+    // Marcar los que ya están cargados en la app, por cualquier usuario y en cualquier estado
+    // (menos cancelados), por número o por id interno de Odoo (así también se detecta
+    // un pedido cargado con su nombre anterior)
     const numeros = res.resultados.map((r) => r.numero_pedido);
     const ids = res.resultados.map((r) => r.odoo_id).filter(Boolean);
-    let cargados = new Set();
-    let cargadosPorId = new Set();
-    if (numeros.length > 0) {
-      const { data } = await supabase
-        .from("pedidos")
-        .select("numero_pedido")
-        .in("numero_pedido", numeros)
-        .eq("activo", true);
-      cargados = new Set((data || []).map((d) => d.numero_pedido));
-    }
-    if (ids.length > 0) {
-      const { data, error: errIds } = await supabase
-        .from("pedidos")
-        .select("odoo_id")
-        .in("odoo_id", ids)
-        .eq("activo", true);
-      if (!errIds) cargadosPorId = new Set((data || []).map((d) => d.odoo_id));
-    }
+    const { porNumero, porId } = await consultarYaCargados(numeros, ids);
 
-    const lista = res.resultados.map((r) => ({
-      ...r,
-      yaCargado: cargados.has(r.numero_pedido) || (r.odoo_id && cargadosPorId.has(r.odoo_id)),
-    }));
+    const lista = res.resultados.map((r) => {
+      const info = porNumero.get(r.numero_pedido) || (r.odoo_id ? porId.get(r.odoo_id) : null);
+      return { ...r, yaCargado: !!info, infoCargado: info || null };
+    });
     setResultados(lista);
     setHayMas(!!res.hay_mas);
 
@@ -176,19 +217,32 @@ export default function FormularioPedido({ onClose, onSuccess }) {
 
   // Guarda UN pedido (el mismo paso para la carga de a uno y para la carga en grupo)
   const guardarUno = async (r, obs) => {
-    // Verificar si ya existe un pedido activo con ese número
-    const { data: existente } = await supabase
-      .from("pedidos")
-      .select("id")
-      .eq("numero_pedido", r.numero_pedido)
-      .eq("activo", true)
-      .maybeSingle();
-
+    // No se puede cargar dos veces el mismo pedido (de ningún usuario, en ningún estado salvo cancelado)
+    const { porNumero, porId } = await consultarYaCargados([r.numero_pedido], r.odoo_id ? [r.odoo_id] : []);
+    const existente = porNumero.get(r.numero_pedido) || (r.odoo_id ? porId.get(r.odoo_id) : null);
     if (existente) {
       throw new Error(
-        "Ya existe un pedido activo con ese número. Modificá su estado en vez de crear uno nuevo.",
+        `El pedido #${existente.numero_pedido || r.numero_pedido} ya está cargado (${detalleCargado(existente)}). ` +
+          "Modificá su estado en vez de cargarlo de nuevo.",
       );
     }
+
+    // Excepción: entra directo como entregado, en la fecha elegida (va a la planilla de ese día)
+    const motivo = motivoExcepcion.trim();
+    const entregadoAt =
+      fechaEntrega === hoyArgentina() ? new Date().toISOString() : `${fechaEntrega}T12:00:00-03:00`;
+    const datosExcepcion = excepcion
+      ? {
+          estado: "entregado",
+          activo: false,
+          entregado_at: entregadoAt,
+          pago: "solo_retira",
+          hora_desde: null,
+          hora_desde_dia: null,
+          excepcion: true,
+          excepcion_motivo: motivo,
+        }
+      : {};
 
     const { data, error: errPedido } = await supabase
       .from("pedidos")
@@ -203,29 +257,73 @@ export default function FormularioPedido({ onClose, onSuccess }) {
         hora_desde: horarios.aplica ? horaDesde : null,
         hora_desde_dia: horarios.aplica && horaDesde ? diaDeRetiro(estado) : null,
         monto: Number(r.monto),
+        // Id interno de Odoo: reconoce el pedido aunque después le cambien el nombre
+        odoo_id: r.odoo_id || null,
+        ...datosExcepcion,
       })
       .select()
       .single();
 
-    if (errPedido) throw errPedido;
-
-    // Id interno de Odoo (sirve para reconocer el pedido si después le cambian el nombre).
-    // Es un dato extra: si falla, el pedido igual queda cargado.
-    if (r.odoo_id) {
-      const { error: errId } = await supabase
-        .from("pedidos")
-        .update({ odoo_id: r.odoo_id })
-        .eq("id", data.id);
-      if (errId) console.error("No se pudo guardar el id de Odoo:", errId.message);
+    if (errPedido) {
+      // La base no deja repetir el pedido (por ejemplo, si otro usuario lo cargó recién)
+      if (errPedido.code === "23505") {
+        throw new Error(`El pedido #${r.numero_pedido} ya está cargado en la app. Modificá su estado en vez de cargarlo de nuevo.`);
+      }
+      throw errPedido;
     }
+
+    // Si este pedido había sido cargado antes y cancelado, se borra el cancelado y queda este
+    const { error: errCancelados } = await supabase.rpc("borrar_cancelados_de", {
+      p_numero: r.numero_pedido,
+      p_odoo_id: r.odoo_id || null,
+    });
+    if (errCancelados) console.warn("No se pudo borrar el pedido cancelado anterior:", errCancelados.message);
 
     await supabase.from("historial_pedidos").insert({
       pedido_id: data.id,
       usuario_id: perfil.id,
       estado_anterior: null,
-      estado_nuevo: estado,
-      descripcion: `Pedido cargado por ${perfil.nombre}`,
+      estado_nuevo: excepcion ? "entregado" : estado,
+      descripcion: excepcion
+        ? `Cargado como EXCEPCIÓN por ${perfil.nombre}. Motivo: ${motivo}`
+        : `Pedido cargado por ${perfil.nombre}`,
     });
+
+    // Excepción: vendedor de Odoo, igual que al entregar un pedido normal (si falla, el pedido queda cargado igual)
+    if (excepcion) {
+      try {
+        const { data: vend } = await supabase.functions.invoke("obtener-vendedor-odoo", {
+          body: { numeros: [r.numero_pedido] },
+        });
+        const nombreOdoo = vend?.vendedores?.[r.numero_pedido];
+        if (nombreOdoo) await supabase.from("pedidos").update({ vendedor_odoo: nombreOdoo }).eq("id", data.id);
+      } catch (e) {
+        console.warn("No se pudo traer el vendedor de Odoo:", e);
+      }
+    }
+  };
+
+  // Antes de guardar como excepción: motivo y fecha
+  const validarExcepcion = () => {
+    if (!excepcion) return true;
+    if (!motivoExcepcion.trim()) {
+      setError("Escribí el motivo de la excepción.");
+      return false;
+    }
+    if (!fechaEntrega || fechaEntrega > hoyArgentina()) {
+      setError("Elegí una fecha de entrega válida (hoy o anterior).");
+      return false;
+    }
+    return true;
+  };
+
+  const cambiarExcepcion = (valor) => {
+    setExcepcion(valor);
+    setSeleccionado(null);
+    setElegidos([]);
+    setMarcados([]);
+    setResultados(null);
+    setError("");
   };
 
   // Carga en grupo: de a uno, como si se hubieran cargado por separado.
@@ -269,6 +367,7 @@ export default function FormularioPedido({ onClose, onSuccess }) {
   };
 
   const handleSubmit = async () => {
+    if (!validarExcepcion()) return;
     if (elegidos.length > 1) {
       await guardarGrupo();
       return;
@@ -363,7 +462,7 @@ export default function FormularioPedido({ onClose, onSuccess }) {
               const lleno = !marcado && marcados.length >= MAX_GRUPO;
               const deshabilitado = bloqueado || r.yaCargado || otroCliente || lleno;
               let motivo = "";
-              if (r.yaCargado) motivo = "Ya cargado";
+              if (r.yaCargado) motivo = textoYaCargado(r.infoCargado);
               else if (bloqueado)
                 motivo = `${ESTADOS_ODOO[r.estado_odoo] || r.estado_odoo} en Odoo`;
               else if (otroCliente) motivo = "Otro cliente";
@@ -518,7 +617,7 @@ export default function FormularioPedido({ onClose, onSuccess }) {
               fontWeight: 700,
             }}
           >
-            Nuevo pedido
+            {excepcion ? "Nuevo pedido · excepción" : "Nuevo pedido"}
           </h3>
           <button className="btn-icon" onClick={onClose}>
             <X size={18} />
@@ -526,6 +625,30 @@ export default function FormularioPedido({ onClose, onSuccess }) {
         </div>
 
         <div className="modal-body">
+          {/* Carga como excepción: solo el administrador */}
+          {esAdmin && (
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                marginBottom: 14,
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: "pointer",
+                color: excepcion ? "var(--warning)" : "var(--text-secondary)",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={excepcion}
+                onChange={(e) => cambiarExcepcion(e.target.checked)}
+                style={{ width: 16, height: 16, cursor: "pointer" }}
+              />
+              Cargar como excepción (control de venta o vendido)
+            </label>
+          )}
+
           {/* Buscador: número de pedido o cliente */}
           <div className="form-group">
             <label className="form-label">Pedido o cliente *</label>
@@ -757,163 +880,198 @@ export default function FormularioPedido({ onClose, onSuccess }) {
             </div>
           )}
 
-          <div className="form-group">
-            <label className="form-label">Estado inicial</label>
+          {excepcion ? (
             <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(3, 1fr)",
-                gap: 8,
-              }}
+              className="form-group"
+              style={{ padding: "12px 14px", borderRadius: 8, border: "1px solid var(--warning)", background: "var(--warning-bg)" }}
             >
-              {estadosDisponibles.map((key) => {
-                const e = ESTADOS[key];
-                const activo = estado === key;
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      setEstado(key);
-                      setHoraDesde(null);
-                    }}
-                    style={{
-                      padding: "10px 8px",
-                      borderRadius: 8,
-                      fontSize: 12.5,
-                      fontWeight: activo ? 700 : 600,
-                      border: `1px solid ${activo ? e.color : "transparent"}`,
-                      boxShadow: activo ? `inset 0 0 0 1px ${e.color}` : "none",
-                      background: e.bg,
-                      color: e.color,
-                      opacity: activo ? 1 : 0.6,
-                      textAlign: "center",
-                      transition: "transform 0.12s, filter 0.12s, opacity 0.12s",
-                      cursor: "pointer",
-                    }}
-                    onMouseEnter={(ev) => {
-                      ev.currentTarget.style.filter = "brightness(1.25)";
-                      ev.currentTarget.style.transform = "translateY(-1px)";
-                    }}
-                    onMouseLeave={(ev) => {
-                      ev.currentTarget.style.filter = "none";
-                      ev.currentTarget.style.transform = "none";
-                    }}
-                  >
-                    {e.icono} {e.label}
-                  </button>
-                );
-              })}
+              <div style={{ fontSize: 12.5, color: "var(--warning)", fontWeight: 700, marginBottom: 10 }}>
+                El pedido entra directo como «Entregado», con el monto de Odoo, y queda marcado como excepción.
+              </div>
+              <label className="form-label">Fecha de entrega *</label>
+              <input
+                className="input"
+                type="date"
+                value={fechaEntrega}
+                max={hoyArgentina()}
+                onChange={(e) => setFechaEntrega(e.target.value)}
+                style={{ maxWidth: 200, marginBottom: 10 }}
+              />
+              <label className="form-label">Motivo de la excepción *</label>
+              <textarea
+                className="input"
+                placeholder="Ej: pedido viejo que no se había cargado, se pasó por alto..."
+                value={motivoExcepcion}
+                onChange={(e) => {
+                  setMotivoExcepcion(e.target.value);
+                  setError("");
+                }}
+                rows={2}
+                maxLength={500}
+                style={{ resize: "vertical", minHeight: 56, width: "100%" }}
+              />
             </div>
-          </div>
-
-          {horarios.aplica && (
-            <div className="form-group">
-              <label className="form-label">Horario de retiro (opcional)</label>
-              {horarios.sinHorarios ? (
-                <div
-                  style={{
-                    padding: "10px 12px",
-                    borderRadius: 8,
-                    background: "var(--warning-bg)",
-                    color: "var(--warning)",
-                    fontSize: 13,
-                  }}
-                >
-                  Ya no se pueden asignar horarios para hoy. El pedido se carga
-                  sin horario.
-                </div>
-              ) : (
-                <>
-                  <p
-                    style={{
-                      fontSize: 12.5,
-                      color: "var(--text-secondary)",
-                      marginBottom: 8,
-                    }}
-                  >
-                    Horarios de {horarios.descripcionDia}. El cliente puede
-                    venir a partir de esa hora.
-                  </p>
+          ) : (
+            <>
+          <div className="form-group">
+              <label className="form-label">Estado inicial</label>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(3, 1fr)",
+                  gap: 8,
+                }}
+              >
+                {estadosDisponibles.map((key) => {
+                  const e = ESTADOS[key];
+                  const activo = estado === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => {
+                        setEstado(key);
+                        setHoraDesde(null);
+                      }}
+                      style={{
+                        padding: "10px 8px",
+                        borderRadius: 8,
+                        fontSize: 12.5,
+                        fontWeight: activo ? 700 : 600,
+                        border: `1px solid ${activo ? e.color : "transparent"}`,
+                        boxShadow: activo ? `inset 0 0 0 1px ${e.color}` : "none",
+                        background: e.bg,
+                        color: e.color,
+                        opacity: activo ? 1 : 0.6,
+                        textAlign: "center",
+                        transition: "transform 0.12s, filter 0.12s, opacity 0.12s",
+                        cursor: "pointer",
+                      }}
+                      onMouseEnter={(ev) => {
+                        ev.currentTarget.style.filter = "brightness(1.25)";
+                        ev.currentTarget.style.transform = "translateY(-1px)";
+                      }}
+                      onMouseLeave={(ev) => {
+                        ev.currentTarget.style.filter = "none";
+                        ev.currentTarget.style.transform = "none";
+                      }}
+                    >
+                      {e.icono} {e.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+  
+            {horarios.aplica && (
+              <div className="form-group">
+                <label className="form-label">Horario de retiro (opcional)</label>
+                {horarios.sinHorarios ? (
                   <div
                     style={{
-                      display: "grid",
-                      gridTemplateColumns:
-                        "repeat(auto-fill, minmax(84px, 1fr))",
-                      gap: 8,
+                      padding: "10px 12px",
+                      borderRadius: 8,
+                      background: "var(--warning-bg)",
+                      color: "var(--warning)",
+                      fontSize: 13,
                     }}
                   >
-                    {[null, ...horarios.horas].map((h) => {
-                      const activo = horaDesde === h;
-                      return (
-                        <button
-                          key={h || "sin"}
-                          onClick={() => setHoraDesde(h)}
-                          style={{
-                            padding: "9px 0",
-                            borderRadius: 8,
-                            fontSize: 13,
-                            fontWeight: activo ? 700 : 500,
-                            border: `1px solid ${activo ? "var(--primary)" : "var(--border)"}`,
-                            background: activo
-                              ? "var(--primary-subtle)"
-                              : "transparent",
-                            color: activo
-                              ? "var(--primary)"
-                              : "var(--text-secondary)",
-                            transition: "transform 0.12s, filter 0.12s",
-                            cursor: "pointer",
-                          }}
-                          onMouseEnter={(ev) => {
-                            ev.currentTarget.style.filter = "brightness(1.25)";
-                            ev.currentTarget.style.transform =
-                              "translateY(-1px)";
-                          }}
-                          onMouseLeave={(ev) => {
-                            ev.currentTarget.style.filter = "none";
-                            ev.currentTarget.style.transform = "none";
-                          }}
-                        >
-                          {h || "Sin horario"}
-                        </button>
-                      );
-                    })}
+                    Ya no se pueden asignar horarios para hoy. El pedido se carga
+                    sin horario.
                   </div>
-                </>
-              )}
+                ) : (
+                  <>
+                    <p
+                      style={{
+                        fontSize: 12.5,
+                        color: "var(--text-secondary)",
+                        marginBottom: 8,
+                      }}
+                    >
+                      Horarios de {horarios.descripcionDia}. El cliente puede
+                      venir a partir de esa hora.
+                    </p>
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns:
+                          "repeat(auto-fill, minmax(84px, 1fr))",
+                        gap: 8,
+                      }}
+                    >
+                      {[null, ...horarios.horas].map((h) => {
+                        const activo = horaDesde === h;
+                        return (
+                          <button
+                            key={h || "sin"}
+                            onClick={() => setHoraDesde(h)}
+                            style={{
+                              padding: "9px 0",
+                              borderRadius: 8,
+                              fontSize: 13,
+                              fontWeight: activo ? 700 : 500,
+                              border: `1px solid ${activo ? "var(--primary)" : "var(--border)"}`,
+                              background: activo
+                                ? "var(--primary-subtle)"
+                                : "transparent",
+                              color: activo
+                                ? "var(--primary)"
+                                : "var(--text-secondary)",
+                              transition: "transform 0.12s, filter 0.12s",
+                              cursor: "pointer",
+                            }}
+                            onMouseEnter={(ev) => {
+                              ev.currentTarget.style.filter = "brightness(1.25)";
+                              ev.currentTarget.style.transform =
+                                "translateY(-1px)";
+                            }}
+                            onMouseLeave={(ev) => {
+                              ev.currentTarget.style.filter = "none";
+                              ev.currentTarget.style.transform = "none";
+                            }}
+                          >
+                            {h || "Sin horario"}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+  
+            <div className="form-group">
+              <label className="form-label">Pago</label>
+              <div style={{ display: "flex", gap: 8 }}>
+                {[
+                  { v: "solo_retira", l: "🔖 Solo retira" },
+                  { v: "paga_ahora", l: "💵 Paga ahora" },
+                ].map((op) => (
+                  <button
+                    key={op.v}
+                    onClick={() => setPago(op.v)}
+                    style={{
+                      flex: 1,
+                      padding: 10,
+                      borderRadius: 8,
+                      fontSize: 13,
+                      border: `1px solid ${pago === op.v ? "var(--primary)" : "var(--border)"}`,
+                      background:
+                        pago === op.v ? "var(--primary-subtle)" : "transparent",
+                      color:
+                        pago === op.v
+                          ? "var(--primary)"
+                          : "var(--text-secondary)",
+                      fontWeight: pago === op.v ? 700 : 400,
+                    }}
+                  >
+                    {op.l}
+                  </button>
+                ))}
+              </div>
             </div>
+            </>
           )}
-
-          <div className="form-group">
-            <label className="form-label">Pago</label>
-            <div style={{ display: "flex", gap: 8 }}>
-              {[
-                { v: "solo_retira", l: "🔖 Solo retira" },
-                { v: "paga_ahora", l: "💵 Paga ahora" },
-              ].map((op) => (
-                <button
-                  key={op.v}
-                  onClick={() => setPago(op.v)}
-                  style={{
-                    flex: 1,
-                    padding: 10,
-                    borderRadius: 8,
-                    fontSize: 13,
-                    border: `1px solid ${pago === op.v ? "var(--primary)" : "var(--border)"}`,
-                    background:
-                      pago === op.v ? "var(--primary-subtle)" : "transparent",
-                    color:
-                      pago === op.v
-                        ? "var(--primary)"
-                        : "var(--text-secondary)",
-                    fontWeight: pago === op.v ? 700 : 400,
-                  }}
-                >
-                  {op.l}
-                </button>
-              ))}
-            </div>
-          </div>
 
           {elegidos.length < 2 && (
             <div className="form-group">
@@ -948,6 +1106,8 @@ export default function FormularioPedido({ onClose, onSuccess }) {
                 <span className="spinner" />
                 {progreso ? `Guardando ${progreso.hecho + 1} de ${progreso.total}...` : "Guardando..."}
               </>
+            ) : excepcion ? (
+              elegidos.length > 1 ? `Cargar ${elegidos.length} como entregados` : "Cargar como entregado"
             ) : elegidos.length > 1 ? (
               `Guardar ${elegidos.length} pedidos`
             ) : (

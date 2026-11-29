@@ -3,6 +3,7 @@ import { ArrowLeft, CheckCircle2, Search, X } from "lucide-react";
 import { formatearFechaHora } from "../../utils/helpers";
 import { limpiarCliente } from "../../utils/ordenar";
 import { TablaItems } from "./DetalleNotaCredito";
+import { BloqueObservaciones, CampoObservaciones } from "./Observaciones";
 import {
   buscarPedidosVendidos,
   calcularLinea,
@@ -68,6 +69,7 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
   const [filtroProducto, setFiltroProducto] = useState("");
   const [elegidas, setElegidas] = useState({}); // linea_odoo_id -> texto de la cantidad
   const [guardando, setGuardando] = useState(false);
+  const [observaciones, setObservaciones] = useState("");
 
   const buscar = async () => {
     const q = texto.trim();
@@ -121,6 +123,26 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
       return sig;
     });
 
+  // «Devolver el pedido completo»: todas las líneas con lo que queda disponible de cada una
+  const lineasDisponibles = lineas.filter((l) => disponible(l) > 0);
+  const pedidoCompleto =
+    lineasDisponibles.length > 0 &&
+    lineasDisponibles.every(
+      (l) => l.linea_odoo_id in elegidas && Math.abs(aNumero(elegidas[l.linea_odoo_id]) - disponible(l)) < 0.00001,
+    );
+  const alternarCompleto = () => {
+    if (pedidoCompleto) {
+      setElegidas({});
+      return;
+    }
+    const todas = {};
+    lineasDisponibles.forEach((l) => {
+      todas[l.linea_odoo_id] = String(disponible(l)).replace(".", ",");
+    });
+    setElegidas(todas);
+    setFiltroProducto("");
+  };
+
   const cantidadValida = (l) => {
     const c = aNumero(elegidas[l.linea_odoo_id]);
     return Number.isFinite(c) && c > 0 && c <= disponible(l) + 0.00001;
@@ -160,8 +182,20 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
     setError("");
     setGuardando(true);
     try {
-      const id = await crearNotaCredito({ pedido, items });
-      onCreada({ id, total, cliente: pedido.cliente, numero_pedido: pedido.numero_pedido });
+      const obs = observaciones.trim();
+      const id = await crearNotaCredito({ pedido, items, observaciones: obs });
+      onCreada({
+        id,
+        total,
+        cliente: pedido.cliente,
+        numero_pedido: pedido.numero_pedido,
+        cliente_domicilio: pedido.domicilio || null,
+        cliente_localidad: pedido.localidad || null,
+        observaciones: obs || null,
+        estado: "pendiente",
+        created_at: new Date().toISOString(),
+        items: items.map((i, k) => ({ ...i, id: k + 1 })),
+      });
     } catch (e) {
       setError(e.message);
       setGuardando(false);
@@ -326,8 +360,44 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
                     )}
                   </div>
 
+                  <CampoObservaciones
+                    valor={observaciones}
+                    onCambio={setObservaciones}
+                    placeholder="Ej: motivo de la devolución, estado de la mercadería..."
+                  />
+
                   <div className="form-group" style={{ marginBottom: 0 }}>
                     <label className="form-label">Productos a devolver *</label>
+                    {lineasDisponibles.length > 0 && (
+                      <label
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 10,
+                          padding: "10px 12px",
+                          marginBottom: 10,
+                          borderRadius: 8,
+                          cursor: "pointer",
+                          border: `1px solid ${pedidoCompleto ? "var(--primary)" : "var(--border)"}`,
+                          background: pedidoCompleto ? "var(--primary-subtle)" : "var(--surface)",
+                          fontSize: 13.5,
+                          fontWeight: 700,
+                          color: pedidoCompleto ? "var(--primary)" : "var(--text)",
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={pedidoCompleto}
+                          onChange={alternarCompleto}
+                          style={{ width: 18, height: 18, cursor: "pointer" }}
+                        />
+                        Devolver el pedido completo
+                        <span style={{ fontWeight: 500, fontSize: 12, color: "var(--text-muted)" }}>
+                          ({lineasDisponibles.length} {lineasDisponibles.length === 1 ? "producto" : "productos"}
+                          {notasAnteriores > 0 ? ", lo que queda sin devolver" : ""})
+                        </span>
+                      </label>
+                    )}
                     <div className="fnc-buscar-prod">
                       <Search size={15} />
                       <input
@@ -423,6 +493,12 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
                   <div style={{ fontWeight: 700 }}>#{pedido.numero_pedido}</div>
                 </div>
               </div>
+              {(pedido.domicilio || pedido.localidad) && (
+                <p style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: -6, marginBottom: 12 }}>
+                  {[pedido.domicilio, pedido.localidad].filter(Boolean).join(" · ")}
+                </p>
+              )}
+              <BloqueObservaciones texto={observaciones.trim()} />
               <TablaItems items={items} total={total} />
               <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 10 }}>
                 Al confirmar, la nota de crédito queda pendiente para que Caja la haga en Odoo.

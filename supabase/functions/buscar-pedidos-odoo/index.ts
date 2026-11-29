@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -19,6 +20,8 @@ const ESTADOS_PERMITIDOS: string[] | null = [
   "sale_control",
   "in_deposit",
 ];
+// Carga excepcional (solo administrador): pedidos en control de venta o ya vendidos, sin límite de antigüedad
+const ESTADOS_EXCEPCION = ["sale_control", "sold", "done"];
 const DIAS_ATRAS = 60;
 const MAX_RESULTADOS = 10;
 
@@ -72,7 +75,24 @@ serve(async (req) => {
   }
 
   try {
-    const { accion, texto, valor } = await req.json();
+    const { accion, texto, valor, excepcion } = await req.json();
+
+    // La búsqueda de excepción (pedidos ya vendidos) es solo para el administrador
+    if (excepcion) {
+      const authHeader = req.headers.get("Authorization") ?? "";
+      const jwt = authHeader.replace(/^Bearer\s+/i, "");
+      const cliente = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_ANON_KEY")!, {
+        global: { headers: { Authorization: authHeader } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const { data: u } = jwt ? await cliente.auth.getUser(jwt) : { data: null };
+      const { data: perfil } = u?.user
+        ? await cliente.from("usuarios").select("rol, activo").eq("id", u.user.id).single()
+        : { data: null };
+      if (!perfil || !perfil.activo || perfil.rol !== "admin") {
+        return responder({ error: "La carga como excepción es solo para el administrador." }, 403);
+      }
+    }
 
     const auth = await odooCall("common", "login", [
       ODOO_DB,
@@ -166,7 +186,9 @@ serve(async (req) => {
       }
     }
 
-    if (!numeroCompleto) {
+    if (excepcion) {
+      if (!numeroCompleto) dominio.push(["state", "in", ESTADOS_EXCEPCION]);
+    } else if (!numeroCompleto) {
       dominio.push(["date_order", ">=", fechaLimite()]);
       if (ESTADOS_PERMITIDOS) dominio.push(["state", "in", ESTADOS_PERMITIDOS]);
     }
@@ -187,7 +209,11 @@ serve(async (req) => {
       fecha: o.date_order ? o.date_order.replace(" ", "T") + "Z" : null,
       estado_odoo: o.state,
       comentario: limpiarComentario(o.comment),
-      cargable: ESTADOS_PERMITIDOS ? ESTADOS_PERMITIDOS.includes(o.state) : true,
+      cargable: excepcion
+        ? ESTADOS_EXCEPCION.includes(o.state)
+        : ESTADOS_PERMITIDOS
+          ? ESTADOS_PERMITIDOS.includes(o.state)
+          : true,
     }));
 
     return responder({ resultados, hay_mas: filas.length > MAX_RESULTADOS });

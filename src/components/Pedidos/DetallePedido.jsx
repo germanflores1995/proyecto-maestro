@@ -51,9 +51,10 @@ export default function DetallePedido({
   const [cambiandoPago, setCambiandoPago] = useState(false);
   const [preparando, setPreparando] = useState(false);
 
-  // Permisos de Ventas: cada vendedor solo sobre lo que cargó; el encargado, sobre todo.
-  const esDueno = pedido.vendedor_id === perfil.id;
-  const ventasPuedeTocar = esVendedor && (esDueno || esEncargadoVentas);
+  // Permisos de Ventas: cualquier vendedor puede cambiar estado, pago y horario de cualquier pedido
+  // (también los que cargó otro), mientras el pedido no esté en manos de Expedición.
+  // Cada cambio queda en el historial con el nombre de quien lo hizo.
+  const ventasPuedeTocar = esVendedor;
   const puedeEditarEstado =
     puedeGestionarPedidos ||
     (ventasPuedeTocar && ESTADOS_VENTAS.includes(pedido.estado));
@@ -177,7 +178,8 @@ export default function DetallePedido({
     setError("");
     try {
       // Antes de entregar se revisa en Odoo el pedido (por su id interno, si lo tenemos):
-      // si le cambiaron el número (ej. de «presupuesto» al número definitivo), se actualiza acá.
+      // si le cambiaron el número (ej. de «presupuesto» al número definitivo) o el cliente,
+      // se actualiza acá para que quede igual que en Odoo.
       const datosOdoo = await obtenerPedidoDeOdoo(pedido.numero_pedido, pedido.odoo_id);
       if (!datosOdoo || datosOdoo.monto == null) {
         setError(
@@ -189,6 +191,9 @@ export default function DetallePedido({
       const { monto, articulos: arts } = datosOdoo;
       const numeroActual = datosOdoo.numero_pedido || pedido.numero_pedido;
       const numeroCambio = numeroActual !== pedido.numero_pedido;
+      const clienteActual =
+        datosOdoo.cliente && datosOdoo.cliente !== "Desconocido" ? datosOdoo.cliente : pedido.cliente_nombre;
+      const clienteCambio = (clienteActual || "").trim() !== (pedido.cliente_nombre || "").trim();
       const ahora = new Date().toISOString();
 
       const { error: errUpd } = await supabase
@@ -199,6 +204,7 @@ export default function DetallePedido({
           activo: false,
           monto,
           ...(numeroCambio ? { numero_pedido: numeroActual } : {}),
+          ...(clienteCambio ? { cliente_nombre: clienteActual } : {}),
         })
         .eq("id", pedido.id);
       if (errUpd) throw errUpd;
@@ -210,6 +216,15 @@ export default function DetallePedido({
           estado_anterior: pedido.estado,
           estado_nuevo: pedido.estado,
           descripcion: `El número del pedido cambió en Odoo: ${pedido.numero_pedido} → ${numeroActual}`,
+        });
+      }
+      if (clienteCambio) {
+        await supabase.from("historial_pedidos").insert({
+          pedido_id: pedido.id,
+          usuario_id: perfil.id,
+          estado_anterior: pedido.estado,
+          estado_nuevo: pedido.estado,
+          descripcion: `El cliente cambió en Odoo: ${pedido.cliente_nombre || "—"} → ${clienteActual}`,
         });
       }
 
@@ -414,6 +429,15 @@ export default function DetallePedido({
             >
               {estadoActual.icono} {estadoActual.label}
             </span>
+            {pedido.excepcion && (
+              <span
+                className="badge"
+                title={pedido.excepcion_motivo || "Cargado como excepción"}
+                style={{ marginLeft: 6, background: "var(--warning-bg)", color: "var(--warning)" }}
+              >
+                ⚠️ Excepción
+              </span>
+            )}
             {horaVigente(pedido) && pedido.estado !== "entregado" && (
               <span
                 className="badge"
@@ -522,6 +546,12 @@ export default function DetallePedido({
             )}
           </div>
 
+          {pedido.excepcion && (
+            <div style={{ ...styles.obsBox, borderLeft: "3px solid var(--warning)" }}>
+              <strong>Cargado como excepción.</strong>
+              {pedido.excepcion_motivo ? ` Motivo: ${pedido.excepcion_motivo}` : ""}
+            </div>
+          )}
           {pedido.observaciones && (
             <div style={styles.obsBox}>
               <span
@@ -645,9 +675,7 @@ export default function DetallePedido({
           {/* Aviso de solo lectura */}
           {!pedidoFinalizado && !puedeEditarEstado && (
             <div style={styles.obsBox}>
-              {esVendedor && !esDueno && !esEncargadoVentas
-                ? `Este pedido lo cargó ${vendedor?.nombre || "otro vendedor"}. Solo esa persona puede modificarlo.`
-                : "Este pedido ya está en manos de Expedición. Ya no se puede modificar desde Ventas."}
+              Este pedido ya está en manos de Expedición. Ya no se puede modificar desde Ventas.
             </div>
           )}
 
