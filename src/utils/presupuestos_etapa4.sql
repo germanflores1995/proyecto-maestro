@@ -225,7 +225,7 @@ declare
   v_resumen   text;
 begin
   select rol into v_rol from public.usuarios where id = v_uid and activo;
-  if v_rol not in ('encargado_ventas', 'admin') then
+  if v_rol is null or v_rol not in ('encargado_ventas', 'admin') then
     raise exception 'Solo el encargado de ventas o el admin pueden anular gestiones';
   end if;
   if nullif(trim(p_motivo), '') is null then

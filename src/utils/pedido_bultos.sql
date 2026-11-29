@@ -51,7 +51,7 @@ declare
   v_det text;
   v_total integer := 0;
 begin
-  if v_rol not in ('admin', 'encargado_expedicion', 'expedicion') then
+  if v_rol is null or v_rol not in ('admin', 'encargado_expedicion', 'expedicion') then
     raise exception 'No tenés permiso para preparar pedidos.';
   end if;
 

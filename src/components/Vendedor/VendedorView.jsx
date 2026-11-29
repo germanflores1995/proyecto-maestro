@@ -91,7 +91,7 @@ export default function VendedorView({ busqueda }) {
     let lista = pedidos;
     // Un vendedor solo ve lo suyo. El encargado puede ver todo, lo suyo o un vendedor.
     if (!puedeVerTodos || soloMios)
-      lista = lista.filter((p) => p.vendedor_id === perfil.id);
+      lista = lista.filter((p) => p.vendedor_id === perfil?.id);
     else if (filtroVendedor !== "todos")
       lista = lista.filter((p) => p.vendedor_id === filtroVendedor);
     if (busqueda)
@@ -107,7 +107,7 @@ export default function VendedorView({ busqueda }) {
     filtroVendedor,
     puedeVerTodos,
     busqueda,
-    perfil.id,
+    perfil?.id,
   ]);
 
   const pendientes = base.filter(
@@ -344,7 +344,7 @@ export default function VendedorView({ busqueda }) {
               vista={vista}
               clientesMap={clientesMap}
               usuariosMap={usuariosMap}
-              miId={perfil.id}
+              miId={perfil?.id}
               onSelect={setPedidoDetalle}
             />
           ))}

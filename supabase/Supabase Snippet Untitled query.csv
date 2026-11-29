@@ -1,0 +1,852 @@
+funcion,definicion
+_borrar_pedidos,"CREATE OR REPLACE FUNCTION public._borrar_pedidos(p_ids uuid[])
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  r record;
+  v_borrados integer;
+begin
+  if p_ids is null or array_length(p_ids, 1) is null then
+    return 0;
+  end if;
+  -- Primero las tablas que apuntan a pedidos (historial_pedidos y cualquier otra)
+  for r in
+    select c.conrelid::regclass as tabla, a.attname as columna
+      from pg_constraint c
+      join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+     where c.contype = 'f'
+       and c.confrelid = 'public.pedidos'::regclass
+       and array_length(c.conkey, 1) = 1
+  loop
+    execute format('delete from %s where %I = any($1)', r.tabla, r.columna) using p_ids;
+  end loop;
+  delete from public.pedidos where id = any(p_ids);
+  get diagnostics v_borrados = row_count;
+  return v_borrados;
+end;
+$function$
+"
+anular_constancia_devolucion,"CREATE OR REPLACE FUNCTION public.anular_constancia_devolucion(p_id bigint)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_usuario public.usuarios%rowtype;
+begin
+  select * into v_usuario from public.usuarios where id = auth.uid();
+  if v_usuario.id is null or not v_usuario.activo then
+    raise exception 'Sin permiso.';
+  end if;
+  update public.constancias_devolucion
+     set estado = 'anulada', anulada_por = v_usuario.id,
+         anulada_por_nombre = v_usuario.nombre, anulada_at = now()
+   where id = p_id and estado in ('registrada', 'pendiente')
+     and (v_usuario.rol = 'admin'
+          or (v_usuario.rol = 'encargado_expedicion' and creado_por = v_usuario.id));
+  if not found then
+    raise exception 'No se puede anular: ya está realizado/anulado o no lo cargaste vos.';
+  end if;
+end;
+$function$
+"
+anular_gestion_presupuesto,"CREATE OR REPLACE FUNCTION public.anular_gestion_presupuesto(p_gestion_id uuid, p_motivo text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid       uuid := auth.uid();
+  v_rol       text;
+  v_seg       uuid;
+  v_ciclo     integer;
+  v_anulada   boolean;
+  v_intento   timestamptz;
+  v_efectivo  timestamptz;
+  v_resumen   text;
+begin
+  select rol into v_rol from public.usuarios where id = v_uid and activo;
+  if v_rol not in ('encargado_ventas', 'admin') then
+    raise exception 'Solo el encargado de ventas o el admin pueden anular gestiones';
+  end if;
+  if nullif(trim(p_motivo), '') is null then
+    raise exception 'Escribí el motivo de la anulación';
+  end if;
+
+  select seguimiento_id, ciclo, anulada into v_seg, v_ciclo, v_anulada
+  from public.presupuesto_gestiones
+  where id = p_gestion_id;
+
+  if not found then
+    raise exception 'La gestión no existe';
+  end if;
+  if v_anulada then
+    raise exception 'La gestión ya está anulada';
+  end if;
+
+  update public.presupuesto_gestiones
+  set anulada = true,
+      anulada_por = v_uid,
+      anulada_at = now(),
+      anulada_motivo = trim(p_motivo)
+  where id = p_gestion_id;
+
+  -- Recalcula los contadores con las gestiones que quedan vigentes
+  select max(ocurrio_at),
+         max(ocurrio_at) filter (where efectivo)
+    into v_intento, v_efectivo
+  from public.presupuesto_gestiones
+  where seguimiento_id = v_seg and not anulada;
+
+  select c.etiqueta || coalesce(' · ' || s.etiqueta, '')
+    into v_resumen
+  from public.presupuesto_gestiones g
+  join public.presupuesto_catalogos c on c.tipo = 'resultado' and c.clave = g.resultado
+  left join public.presupuesto_catalogos s on s.tipo = 'situacion' and s.clave = g.situacion
+  where g.seguimiento_id = v_seg and not g.anulada
+  order by g.ocurrio_at desc
+  limit 1;
+
+  update public.presupuesto_seguimientos
+  set ultimo_intento_at           = v_intento,
+      ultimo_contacto_efectivo_at = v_efectivo,
+      ultima_gestion_resumen      = v_resumen
+  where id = v_seg;
+
+  insert into public.presupuesto_eventos (seguimiento_id, ciclo, tipo, gestion_id, usuario_id, detalle)
+  values (v_seg, v_ciclo, 'anulacion', p_gestion_id, v_uid,
+          jsonb_build_object('motivo', trim(p_motivo)));
+end;
+$function$
+"
+anular_nota_credito,"CREATE OR REPLACE FUNCTION public.anular_nota_credito(p_id bigint)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_usuario public.usuarios%rowtype;
+begin
+  select * into v_usuario from public.usuarios where id = auth.uid();
+  if v_usuario.id is null or not v_usuario.activo then
+    raise exception 'Sin permiso.';
+  end if;
+
+  update public.notas_credito
+     set estado = 'anulada',
+         anulada_por = v_usuario.id,
+         anulada_por_nombre = v_usuario.nombre,
+         anulada_at = now()
+   where id = p_id
+     and estado = 'pendiente'
+     and (v_usuario.rol = 'admin'
+          or (v_usuario.rol = 'encargado_expedicion' and creado_por = v_usuario.id));
+  if not found then
+    raise exception 'No se puede anular: ya no está pendiente o no la creaste vos.';
+  end if;
+end;
+$function$
+"
+borrar_cancelados_de,"CREATE OR REPLACE FUNCTION public.borrar_cancelados_de(p_numero text, p_odoo_id integer)
+ RETURNS integer
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if not exists (select 1 from public.usuarios me where me.id = auth.uid() and me.activo) then
+    raise exception 'Sin permiso.';
+  end if;
+  -- Solo si ya existe el pedido nuevo (vigente) con ese número o ese pedido de Odoo
+  if not exists (select 1 from public.pedidos
+                  where estado <> 'cancelado'
+                    and (numero_pedido = p_numero or (p_odoo_id is not null and odoo_id = p_odoo_id))) then
+    return 0;
+  end if;
+  return public._borrar_pedidos(array(
+    select id from public.pedidos
+     where estado = 'cancelado'
+       and (numero_pedido = p_numero or (p_odoo_id is not null and odoo_id = p_odoo_id))
+  ));
+end;
+$function$
+"
+cambiar_estado_presupuesto,"CREATE OR REPLACE FUNCTION public.cambiar_estado_presupuesto(p_seguimiento_id uuid, p_estado text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid       uuid := auth.uid();
+  v_actual    text;
+  v_cierrado  timestamptz;
+  v_ciclo     integer;
+  v_cierra    boolean;
+begin
+  select estado, fecha_cierre, ciclo into v_actual, v_cierrado, v_ciclo
+  from public.presupuesto_seguimientos
+  where id = p_seguimiento_id
+  for update;
+
+  if not found then
+    raise exception 'El presupuesto no existe o no tenés acceso a él';
+  end if;
+  if v_cierrado is not null then
+    raise exception 'El presupuesto está cerrado. Reabrilo para cambiar el estado';
+  end if;
+
+  select cierra into v_cierra from public.presupuesto_estados where clave = p_estado;
+  if not found or v_cierra then
+    raise exception 'Estado inválido. Para cerrar el presupuesto usá Confirmar, Perder o Cerrar sin resultado';
+  end if;
+  if v_actual = p_estado then
+    return;
+  end if;
+
+  update public.presupuesto_seguimientos
+  set estado = p_estado
+  where id = p_seguimiento_id;
+
+  insert into public.presupuesto_eventos (seguimiento_id, ciclo, tipo, usuario_id, detalle)
+  values (p_seguimiento_id, v_ciclo, 'cambio_estado', v_uid,
+          jsonb_build_object('desde', v_actual, 'hacia', p_estado));
+end;
+$function$
+"
+cerrar_presupuesto,"CREATE OR REPLACE FUNCTION public.cerrar_presupuesto(p_seguimiento_id uuid, p_tipo text, p_referencia_oc text DEFAULT NULL::text, p_importe numeric DEFAULT NULL::numeric, p_motivo text DEFAULT NULL::text, p_observaciones text DEFAULT NULL::text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid         uuid := auth.uid();
+  v_cierrado    timestamptz;
+  v_ciclo       integer;
+  v_importe     numeric;
+  v_estado      text;
+  v_tipo_evento text;
+begin
+  select fecha_cierre, ciclo, importe_original
+    into v_cierrado, v_ciclo, v_importe
+  from public.presupuesto_seguimientos
+  where id = p_seguimiento_id
+  for update;
+
+  if not found then
+    raise exception 'El presupuesto no existe o no tenés acceso a él';
+  end if;
+  if v_cierrado is not null then
+    raise exception 'El presupuesto ya está cerrado';
+  end if;
+
+  if p_tipo = 'confirmado' then
+    if nullif(trim(p_referencia_oc), '') is null then
+      raise exception 'Para confirmar hay que cargar el número de orden de compra';
+    end if;
+    v_estado := 'confirmado';
+    v_tipo_evento := 'confirmacion';
+  elsif p_tipo = 'perdido' then
+    if not exists (select 1 from public.presupuesto_catalogos
+                   where tipo = 'motivo_perdida' and clave = p_motivo and activo) then
+      raise exception 'Elegí el motivo de la pérdida';
+    end if;
+    v_estado := 'perdido';
+    v_tipo_evento := 'perdida';
+  elsif p_tipo = 'sin_resultado' then
+    v_estado := 'cerrado_sin_resultado';
+    v_tipo_evento := 'cierre';
+  else
+    raise exception 'Tipo de cierre inválido';
+  end if;
+
+  update public.presupuesto_seguimientos
+  set estado            = v_estado,
+      fecha_cierre      = now(),
+      cerrado_por       = v_uid,
+      tipo_cierre       = p_tipo,
+      importe_confirmado = case when p_tipo = 'confirmado'
+                                then coalesce(p_importe, v_importe) end,
+      referencia_oc     = case when p_tipo = 'confirmado' then trim(p_referencia_oc) end,
+      motivo_perdida    = case when p_tipo = 'perdido' then p_motivo end,
+      observaciones_cierre = nullif(trim(p_observaciones), '')
+  where id = p_seguimiento_id;
+
+  insert into public.presupuesto_eventos (seguimiento_id, ciclo, tipo, usuario_id, detalle)
+  values (p_seguimiento_id, v_ciclo, v_tipo_evento, v_uid,
+          jsonb_build_object('estado', v_estado,
+                             'referencia_oc', nullif(trim(p_referencia_oc), ''),
+                             'motivo', p_motivo));
+end;
+$function$
+"
+crear_constancia_devolucion,"CREATE OR REPLACE FUNCTION public.crear_constancia_devolucion(p_tipo text, p_cliente text, p_items jsonb, p_pedido_odoo_id integer DEFAULT NULL::integer, p_numero_pedido text DEFAULT NULL::text, p_cliente_odoo_id integer DEFAULT NULL::integer, p_domicilio text DEFAULT NULL::text, p_localidad text DEFAULT NULL::text, p_observaciones text DEFAULT NULL::text)
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_usuario public.usuarios%rowtype;
+  v_id      bigint;
+begin
+  select * into v_usuario from public.usuarios where id = auth.uid();
+  if v_usuario.id is null or not v_usuario.activo
+     or v_usuario.rol not in ('admin', 'encargado_expedicion') then
+    raise exception 'No tenés permiso para cargar cambios o devoluciones rechazadas.';
+  end if;
+  if p_tipo not in ('cambio', 'rechazada') then
+    raise exception 'Tipo inválido.';
+  end if;
+  if coalesce(trim(p_cliente), '') = '' then
+    raise exception 'Falta el cliente.';
+  end if;
+  if p_items is null or jsonb_array_length(p_items) = 0 then
+    raise exception 'No cargaste ningún artículo.';
+  end if;
+  if p_tipo = 'cambio' and p_pedido_odoo_id is null then
+    raise exception 'El cambio tiene que tener un pedido.';
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_items) x
+              where coalesce(trim(x->>'producto'), '') = ''
+                 or coalesce((x->>'cantidad')::numeric, 0) <= 0
+                 or (x->>'sentido') not in ('vuelve', 'lleva', 'rechazado')) then
+    raise exception 'Revisá los artículos: falta la descripción o la cantidad.';
+  end if;
+
+  insert into public.constancias_devolucion
+    (tipo, estado, pedido_odoo_id, numero_pedido, cliente, cliente_odoo_id, cliente_domicilio,
+     cliente_localidad, observaciones, creado_por, creado_por_nombre)
+  values
+    (p_tipo, case when p_tipo = 'cambio' then 'pendiente' else 'registrada' end, p_pedido_odoo_id, nullif(trim(p_numero_pedido), ''), trim(p_cliente), p_cliente_odoo_id,
+     nullif(trim(p_domicilio), ''), nullif(trim(p_localidad), ''), nullif(trim(p_observaciones), ''),
+     v_usuario.id, v_usuario.nombre)
+  returning id into v_id;
+
+  insert into public.constancias_devolucion_items
+    (constancia_id, sentido, linea_odoo_id, codigo, producto, cantidad)
+  select v_id, x->>'sentido', (x->>'linea_odoo_id')::integer, nullif(trim(x->>'codigo'), ''),
+         trim(x->>'producto'), (x->>'cantidad')::numeric
+    from jsonb_array_elements(p_items) x;
+
+  return v_id;
+end;
+$function$
+"
+crear_nota_credito,"CREATE OR REPLACE FUNCTION public.crear_nota_credito(p_pedido_odoo_id integer, p_numero_pedido text, p_cliente text, p_items jsonb)
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_usuario public.usuarios%rowtype;
+  v_nota_id bigint;
+  v_item    jsonb;
+  v_ya      numeric;
+  v_total   numeric := 0;
+begin
+  select * into v_usuario from public.usuarios where id = auth.uid();
+  if v_usuario.id is null or not v_usuario.activo
+     or v_usuario.rol not in ('admin', 'encargado_expedicion') then
+    raise exception 'No tenés permiso para crear notas de crédito.';
+  end if;
+
+  if p_items is null or jsonb_array_length(p_items) = 0 then
+    raise exception 'La nota de crédito no tiene productos.';
+  end if;
+
+  -- Un pedido a la vez, para que dos personas no devuelvan lo mismo al mismo tiempo
+  perform pg_advisory_xact_lock(p_pedido_odoo_id);
+
+  for v_item in select * from jsonb_array_elements(p_items) loop
+    if (v_item->>'cantidad')::numeric <= 0 then
+      raise exception 'Cantidad inválida en %.', v_item->>'producto';
+    end if;
+    select coalesce(sum(i.cantidad), 0) into v_ya
+      from public.notas_credito_items i
+      join public.notas_credito n on n.id = i.nota_id
+     where n.pedido_odoo_id = p_pedido_odoo_id
+       and n.estado <> 'anulada'
+       and i.linea_odoo_id = (v_item->>'linea_odoo_id')::integer;
+    if v_ya + (v_item->>'cantidad')::numeric > (v_item->>'cantidad_vendida')::numeric + 0.0001 then
+      raise exception 'De «%» ya se devolvió %; no se puede devolver %.',
+        v_item->>'producto', v_ya, v_item->>'cantidad';
+    end if;
+    v_total := v_total + (v_item->>'total')::numeric;
+  end loop;
+
+  insert into public.notas_credito
+    (pedido_odoo_id, numero_pedido, cliente, total, creado_por, creado_por_nombre)
+  values
+    (p_pedido_odoo_id, p_numero_pedido, p_cliente, round(v_total, 2), v_usuario.id, v_usuario.nombre)
+  returning id into v_nota_id;
+
+  insert into public.notas_credito_items
+    (nota_id, linea_odoo_id, codigo, producto, cantidad_vendida, cantidad,
+     precio_unitario, descuento_pct, descuento, total)
+  select v_nota_id,
+         (x->>'linea_odoo_id')::integer,
+         nullif(x->>'codigo', ''),
+         x->>'producto',
+         (x->>'cantidad_vendida')::numeric,
+         (x->>'cantidad')::numeric,
+         (x->>'precio_unitario')::numeric,
+         coalesce((x->>'descuento_pct')::numeric, 0),
+         coalesce((x->>'descuento')::numeric, 0),
+         (x->>'total')::numeric
+    from jsonb_array_elements(p_items) x;
+
+  return v_nota_id;
+end;
+$function$
+"
+crear_nota_credito,"CREATE OR REPLACE FUNCTION public.crear_nota_credito(p_pedido_odoo_id integer, p_numero_pedido text, p_cliente text, p_items jsonb, p_domicilio text DEFAULT NULL::text, p_localidad text DEFAULT NULL::text, p_observaciones text DEFAULT NULL::text)
+ RETURNS bigint
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_usuario public.usuarios%rowtype;
+  v_nota_id bigint;
+  v_item    jsonb;
+  v_ya      numeric;
+  v_total   numeric := 0;
+begin
+  select * into v_usuario from public.usuarios where id = auth.uid();
+  if v_usuario.id is null or not v_usuario.activo
+     or v_usuario.rol not in ('admin', 'encargado_expedicion') then
+    raise exception 'No tenés permiso para crear notas de crédito.';
+  end if;
+
+  if p_items is null or jsonb_array_length(p_items) = 0 then
+    raise exception 'La nota de crédito no tiene productos.';
+  end if;
+
+  -- Un pedido a la vez, para que dos personas no devuelvan lo mismo al mismo tiempo
+  perform pg_advisory_xact_lock(p_pedido_odoo_id);
+
+  for v_item in select * from jsonb_array_elements(p_items) loop
+    if (v_item->>'cantidad')::numeric <= 0 then
+      raise exception 'Cantidad inválida en %.', v_item->>'producto';
+    end if;
+    select coalesce(sum(i.cantidad), 0) into v_ya
+      from public.notas_credito_items i
+      join public.notas_credito n on n.id = i.nota_id
+     where n.pedido_odoo_id = p_pedido_odoo_id
+       and n.estado <> 'anulada'
+       and i.linea_odoo_id = (v_item->>'linea_odoo_id')::integer;
+    if v_ya + (v_item->>'cantidad')::numeric > (v_item->>'cantidad_vendida')::numeric + 0.0001 then
+      raise exception 'De «%» ya se devolvió %; no se puede devolver %.',
+        v_item->>'producto', v_ya, v_item->>'cantidad';
+    end if;
+    v_total := v_total + (v_item->>'total')::numeric;
+  end loop;
+
+  insert into public.notas_credito
+    (pedido_odoo_id, numero_pedido, cliente, total, creado_por, creado_por_nombre,
+     cliente_domicilio, cliente_localidad, observaciones)
+  values
+    (p_pedido_odoo_id, p_numero_pedido, p_cliente, round(v_total, 2), v_usuario.id, v_usuario.nombre,
+     nullif(trim(p_domicilio), ''), nullif(trim(p_localidad), ''), nullif(trim(p_observaciones), ''))
+  returning id into v_nota_id;
+
+  insert into public.notas_credito_items
+    (nota_id, linea_odoo_id, codigo, producto, cantidad_vendida, cantidad,
+     precio_unitario, descuento_pct, descuento, total)
+  select v_nota_id,
+         (x->>'linea_odoo_id')::integer,
+         nullif(x->>'codigo', ''),
+         x->>'producto',
+         (x->>'cantidad_vendida')::numeric,
+         (x->>'cantidad')::numeric,
+         (x->>'precio_unitario')::numeric,
+         coalesce((x->>'descuento_pct')::numeric, 0),
+         coalesce((x->>'descuento')::numeric, 0),
+         (x->>'total')::numeric
+    from jsonb_array_elements(p_items) x;
+
+  return v_nota_id;
+end;
+$function$
+"
+marcar_constancia_realizada,"CREATE OR REPLACE FUNCTION public.marcar_constancia_realizada(p_id bigint)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_usuario public.usuarios%rowtype;
+begin
+  select * into v_usuario from public.usuarios where id = auth.uid();
+  if v_usuario.id is null or not v_usuario.activo
+     or v_usuario.rol not in ('admin', 'encargado_expedicion') then
+    raise exception 'No tenés permiso para confirmar cambios.';
+  end if;
+  update public.constancias_devolucion
+     set estado = 'realizada', realizada_por = v_usuario.id,
+         realizada_por_nombre = v_usuario.nombre, realizada_at = now()
+   where id = p_id and tipo = 'cambio' and estado = 'pendiente';
+  if not found then
+    raise exception 'El cambio ya no está pendiente.';
+  end if;
+end;
+$function$
+"
+marcar_listo_para_entregar,"CREATE OR REPLACE FUNCTION public.marcar_listo_para_entregar(p_pedido_id uuid, p_ubicacion text, p_bultos jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_rol text := rol_actual();
+  v_ubic text := upper(trim(coalesce(p_ubicacion, '')));
+  v_especial boolean;
+  v_estado_ant text;
+  v_nombre text;
+  v_bulto jsonb;
+  v_cat text;
+  v_cant integer;
+  v_det text;
+  v_total integer := 0;
+begin
+  if v_rol not in ('admin', 'encargado_expedicion', 'expedicion') then
+    raise exception 'No tenés permiso para preparar pedidos.';
+  end if;
+
+  v_especial := v_ubic in ('MOSTRADOR', 'PALET COMPLETO');
+
+  if not (v_especial or v_ubic ~ '^[1-3][ABC]$' or v_ubic ~ '^P[1-6]$') then
+    raise exception 'Ubicación inválida.';
+  end if;
+
+  if p_bultos is null or jsonb_typeof(p_bultos) <> 'array' then
+    p_bultos := '[]'::jsonb;
+  end if;
+
+  select estado into v_estado_ant
+  from pedidos where id = p_pedido_id for update;
+  if not found then
+    raise exception 'Pedido no encontrado.';
+  end if;
+  if v_estado_ant in ('entregado', 'cancelado') then
+    raise exception 'El pedido ya está finalizado.';
+  end if;
+
+  delete from pedido_bultos where pedido_id = p_pedido_id;
+
+  for v_bulto in select * from jsonb_array_elements(p_bultos) loop
+    v_cat  := v_bulto->>'categoria';
+    v_cant := coalesce((v_bulto->>'cantidad')::integer, 0);
+    v_det  := nullif(trim(coalesce(v_bulto->>'detalle', '')), '');
+
+    if v_cant <= 0 then
+      continue;
+    end if;
+    if v_cat = 'otros' and v_det is null and not v_especial then
+      raise exception 'Describí qué son los bultos de ""Otros"".';
+    end if;
+
+    insert into pedido_bultos (pedido_id, categoria, cantidad, detalle)
+    values (p_pedido_id, v_cat, v_cant, v_det);
+    v_total := v_total + v_cant;
+  end loop;
+
+  if v_total = 0 and not v_especial then
+    raise exception 'Cargá al menos un bulto.';
+  end if;
+
+  update pedidos
+     set estado = 'listo_para_entregar',
+         hora_desde = null,
+         ubicacion_retiro = v_ubic
+   where id = p_pedido_id;
+
+  select nombre into v_nombre from usuarios where id = auth.uid();
+
+  insert into historial_pedidos
+    (pedido_id, usuario_id, estado_anterior, estado_nuevo, descripcion)
+  values (
+    p_pedido_id,
+    auth.uid(),
+    v_estado_ant,
+    'listo_para_entregar',
+    coalesce(v_nombre, 'Expedición') || ' preparó el pedido en ' || v_ubic
+      || case when v_total > 0 then ' · ' || v_total || ' bulto(s)' else '' end
+  );
+end;
+$function$
+"
+marcar_nota_credito_realizada,"CREATE OR REPLACE FUNCTION public.marcar_nota_credito_realizada(p_id bigint)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_usuario public.usuarios%rowtype;
+begin
+  select * into v_usuario from public.usuarios where id = auth.uid();
+  if v_usuario.id is null or not v_usuario.activo or v_usuario.rol not in ('caja', 'admin') then
+    raise exception 'Solo Caja puede marcar notas de crédito como realizadas.';
+  end if;
+
+  update public.notas_credito
+     set estado = 'realizada',
+         realizada_por = v_usuario.id,
+         realizada_por_nombre = v_usuario.nombre,
+         realizada_at = now()
+   where id = p_id and estado = 'pendiente';
+  if not found then
+    raise exception 'La nota de crédito ya no está pendiente.';
+  end if;
+end;
+$function$
+"
+pasar_retira_manana_a_hoy,"CREATE OR REPLACE FUNCTION public.pasar_retira_manana_a_hoy()
+ RETURNS void
+ LANGUAGE plpgsql
+AS $function$
+begin
+  with cambiados as (
+    update public.pedidos
+    set estado = 'viene_hoy'
+    where estado = 'retira_manana' and activo = true
+    returning id
+  )
+  insert into public.historial_pedidos
+    (pedido_id, usuario_id, estado_anterior, estado_nuevo, descripcion)
+  select id, null, 'retira_manana', 'viene_hoy',
+         'Sistema: pasó automáticamente de ""Retira mañana"" a ""Viene hoy""'
+  from cambiados;
+end;
+$function$
+"
+pedidos_ya_cargados,"CREATE OR REPLACE FUNCTION public.pedidos_ya_cargados(p_numeros text[], p_odoo_ids integer[])
+ RETURNS TABLE(numero_pedido text, odoo_id integer, estado text, cargado_por text)
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select p.numero_pedido, p.odoo_id, p.estado, u.nombre
+    from public.pedidos p
+    left join public.usuarios u on u.id = p.vendedor_id
+   where p.estado <> 'cancelado'
+     and exists (select 1 from public.usuarios me where me.id = auth.uid() and me.activo)
+     and (p.numero_pedido = any(coalesce(p_numeros, '{}'))
+          or p.odoo_id = any(coalesce(p_odoo_ids, '{}')));
+$function$
+"
+pges_solo_anulacion,"CREATE OR REPLACE FUNCTION public.pges_solo_anulacion()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+begin
+  if new.id                     is distinct from old.id
+  or new.seguimiento_id         is distinct from old.seguimiento_id
+  or new.ciclo                  is distinct from old.ciclo
+  or new.ocurrio_at             is distinct from old.ocurrio_at
+  or new.usuario_id             is distinct from old.usuario_id
+  or new.medio                  is distinct from old.medio
+  or new.resultado              is distinct from old.resultado
+  or new.efectivo               is distinct from old.efectivo
+  or new.persona_contactada     is distinct from old.persona_contactada
+  or new.situacion              is distinct from old.situacion
+  or new.observaciones          is distinct from old.observaciones
+  or new.proxima_accion         is distinct from old.proxima_accion
+  or new.proximo_seguimiento_at is distinct from old.proximo_seguimiento_at then
+    raise exception 'Las gestiones no se pueden modificar, solo anular';
+  end if;
+  return new;
+end;
+$function$
+"
+programar_seguimiento_presupuesto,"CREATE OR REPLACE FUNCTION public.programar_seguimiento_presupuesto(p_seguimiento_id uuid, p_fecha timestamp with time zone)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid      uuid := auth.uid();
+  v_cerrado  timestamptz;
+  v_ciclo    integer;
+begin
+  select fecha_cierre, ciclo into v_cerrado, v_ciclo
+  from public.presupuesto_seguimientos
+  where id = p_seguimiento_id
+  for update;
+
+  if not found then
+    raise exception 'El presupuesto no existe o no tenés acceso a él';
+  end if;
+  if v_cerrado is not null then
+    raise exception 'El presupuesto está cerrado. Reabrilo para programar un seguimiento';
+  end if;
+
+  update public.presupuesto_seguimientos
+  set proximo_seguimiento_at = p_fecha
+  where id = p_seguimiento_id;
+
+  insert into public.presupuesto_eventos (seguimiento_id, ciclo, tipo, usuario_id, detalle)
+  values (p_seguimiento_id, v_ciclo, 'programacion', v_uid,
+          jsonb_build_object('fecha', p_fecha));
+end;
+$function$
+"
+pseg_proteger_originales,"CREATE OR REPLACE FUNCTION public.pseg_proteger_originales()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+begin
+  if new.odoo_numero         is distinct from old.odoo_numero
+  or new.importe_original    is distinct from old.importe_original
+  or new.fecha_creacion_odoo is distinct from old.fecha_creacion_odoo
+  or new.creado_por          is distinct from old.creado_por
+  or new.created_at          is distinct from old.created_at then
+    raise exception 'El número, el importe original y la fecha de creación del presupuesto no se pueden modificar';
+  end if;
+  new.updated_at := now();
+  return new;
+end;
+$function$
+"
+reabrir_presupuesto,"CREATE OR REPLACE FUNCTION public.reabrir_presupuesto(p_seguimiento_id uuid, p_estado text DEFAULT 'en_seguimiento'::text)
+ RETURNS void
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid       uuid := auth.uid();
+  v_cierrado  timestamptz;
+  v_ciclo     integer;
+  v_nuevo     integer;
+begin
+  select fecha_cierre, ciclo into v_cierrado, v_ciclo
+  from public.presupuesto_seguimientos
+  where id = p_seguimiento_id
+  for update;
+
+  if not found then
+    raise exception 'El presupuesto no existe o no tenés acceso a él';
+  end if;
+  if v_cierrado is null then
+    raise exception 'El presupuesto no está cerrado';
+  end if;
+  if exists (select 1 from public.presupuesto_estados where clave = p_estado and cierra) then
+    raise exception 'Estado inválido para reabrir';
+  end if;
+
+  v_nuevo := v_ciclo + 1;
+
+  update public.presupuesto_seguimientos
+  set estado        = p_estado,
+      fecha_cierre  = null,
+      cerrado_por   = null,
+      ciclo         = v_nuevo,
+      proximo_seguimiento_at = null
+  where id = p_seguimiento_id;
+
+  insert into public.presupuesto_eventos (seguimiento_id, ciclo, tipo, usuario_id, detalle)
+  values (p_seguimiento_id, v_nuevo, 'reapertura', v_uid,
+          jsonb_build_object('ciclo_anterior', v_ciclo, 'estado', p_estado));
+end;
+$function$
+"
+registrar_gestion_presupuesto,"CREATE OR REPLACE FUNCTION public.registrar_gestion_presupuesto(p_seguimiento_id uuid, p_medio text, p_resultado text, p_persona text DEFAULT NULL::text, p_situacion text DEFAULT NULL::text, p_observaciones text DEFAULT NULL::text, p_proximo_seguimiento timestamp with time zone DEFAULT NULL::timestamp with time zone)
+ RETURNS uuid
+ LANGUAGE plpgsql
+ SET search_path TO 'public'
+AS $function$
+declare
+  v_uid          uuid := auth.uid();
+  v_cierra_fecha timestamptz;
+  v_ciclo        integer;
+  v_efectivo     boolean;
+  v_etiq_res     text;
+  v_etiq_sit     text;
+  v_gestion_id   uuid;
+begin
+  -- Bloquea la ficha mientras se registra la gestión
+  select fecha_cierre, ciclo
+    into v_cierra_fecha, v_ciclo
+  from public.presupuesto_seguimientos
+  where id = p_seguimiento_id
+  for update;
+
+  if not found then
+    raise exception 'El presupuesto no existe o no tenés acceso a él';
+  end if;
+
+  if v_cierra_fecha is not null then
+    raise exception 'El presupuesto está cerrado. Reabrilo para registrar nuevas gestiones';
+  end if;
+
+  if not exists (select 1 from public.presupuesto_catalogos
+                 where tipo = 'medio' and clave = p_medio and activo) then
+    raise exception 'Medio de contacto inválido';
+  end if;
+
+  select efectivo, etiqueta into v_efectivo, v_etiq_res
+  from public.presupuesto_catalogos
+  where tipo = 'resultado' and clave = p_resultado and activo;
+
+  if not found then
+    raise exception 'Resultado inválido';
+  end if;
+
+  if p_situacion is not null then
+    select etiqueta into v_etiq_sit
+    from public.presupuesto_catalogos
+    where tipo = 'situacion' and clave = p_situacion and activo;
+    if not found then
+      raise exception 'Situación inválida';
+    end if;
+  end if;
+
+  insert into public.presupuesto_gestiones (
+    seguimiento_id, ciclo, usuario_id, medio, resultado, efectivo,
+    persona_contactada, situacion, observaciones, proximo_seguimiento_at
+  ) values (
+    p_seguimiento_id, v_ciclo, v_uid, p_medio, p_resultado, v_efectivo,
+    nullif(trim(p_persona), ''), p_situacion, nullif(trim(p_observaciones), ''),
+    p_proximo_seguimiento
+  )
+  returning id into v_gestion_id;
+
+  insert into public.presupuesto_eventos (
+    seguimiento_id, ciclo, tipo, gestion_id, usuario_id, detalle
+  ) values (
+    p_seguimiento_id, v_ciclo, 'gestion', v_gestion_id, v_uid,
+    jsonb_build_object('medio', p_medio, 'resultado', p_resultado)
+  );
+
+  update public.presupuesto_seguimientos
+  set ultimo_intento_at           = now(),
+      ultimo_contacto_efectivo_at = case when v_efectivo then now()
+                                         else ultimo_contacto_efectivo_at end,
+      proximo_seguimiento_at      = p_proximo_seguimiento,
+      ultima_gestion_resumen      = v_etiq_res
+                                    || coalesce(' · ' || v_etiq_sit, '')
+  where id = p_seguimiento_id;
+
+  return v_gestion_id;
+end;
+$function$
+"
+rol_actual,"CREATE OR REPLACE FUNCTION public.rol_actual()
+ RETURNS text
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+  select rol from public.usuarios where id = auth.uid() and activo
+$function$
+"
