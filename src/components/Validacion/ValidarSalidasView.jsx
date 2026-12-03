@@ -27,13 +27,14 @@ function rangoDelDia(fecha) {
 const RESULTADOS = {
   pendiente: { label: "Pendiente de validar", tono: "warning" },
   sin_stock: { label: "Sin stock reservado", tono: "danger" },
+  sin_movimientos: { label: "Pendiente sin nada que mover", tono: "danger" },
   borrador: { label: "Entrega en borrador", tono: "danger" },
   validada: { label: "Validada", tono: "success" },
   sin_entrega: { label: "Sin entrega en Odoo", tono: "neutro" },
   cancelada: { label: "Entrega cancelada", tono: "neutro" },
   no_encontrado: { label: "No está en Odoo", tono: "neutro" },
 };
-const ORDEN_RESULTADOS = ["pendiente", "sin_stock", "borrador", "validada", "sin_entrega", "cancelada", "no_encontrado"];
+const ORDEN_RESULTADOS = ["pendiente", "sin_stock", "sin_movimientos", "borrador", "validada", "sin_entrega", "cancelada", "no_encontrado"];
 
 const ESTADO_ENTREGA = {
   draft: "Borrador",
@@ -522,6 +523,12 @@ export default function ValidarSalidasView() {
                   </div>
                   <div>
                     <span className={`vs-insignia vs-t-${res.tono}`}>{res.label}</span>
+                    {odoo.clasificacion === "sin_movimientos" && (
+                      <div className="vs-detalle">
+                        La entrega figura abierta en Odoo pero no le queda nada por mover: se completó por otro
+                        lado, o sus líneas quedaron hechas o canceladas. Hay que cerrarla a mano en Odoo.
+                      </div>
+                    )}
                     {ACCIONES[odoo.accion] && (
                       <div className={`vs-detalle vs-t-txt-${ACCIONES[odoo.accion].tono}`} style={{ fontWeight: 600 }}>
                         {ACCIONES[odoo.accion].texto}

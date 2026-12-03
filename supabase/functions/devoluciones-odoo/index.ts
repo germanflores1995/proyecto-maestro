@@ -1,9 +1,12 @@
-// Devoluciones: busca pedidos "Vendido" en Odoo y trae el detalle de sus líneas.
+// Devoluciones: busca en Odoo los pedidos que ya salieron del depósito y trae el detalle
+// de sus líneas. Cuenta tanto "Vendido" como "Control de venta", porque a veces el pedido
+// ya se retiró hace días y todavía no lo pasaron a "Vendido".
 // Solo lee Odoo, no escribe nada.
 // La pueden usar el administrador y el encargado de expedición.
 //
 // Acciones:
-//   { accion: "buscar",  texto, todos? } → pedidos vendidos del último año (número o cliente);
+//   { accion: "buscar",  texto, todos? } → pedidos vendidos o en control de venta del último año
+//                                          (número o cliente);
 //                                          con todos:true, pedidos en cualquier estado (no cancelados)
 //   { accion: "detalle", odoo_id }       → cabecera, domicilio del cliente y líneas del pedido
 //   { accion: "clientes", texto }        → clientes de Odoo por nombre, con domicilio y localidad
@@ -23,7 +26,9 @@ const ODOO_DB = "live";
 const ODOO_LOGIN = "expedicion";
 const ODOO_PASSWORD = Deno.env.get("ODOO_API_KEY");
 
-const ESTADO_VENDIDO = "sold";
+// Estados desde los que se puede cargar una devolución, un cambio o un pendiente de entrega
+const ESTADOS_CARGABLES = ["sold", "sale_control"];
+const NOMBRE_ESTADOS = "«Vendido» o «Control de venta»";
 const DIAS_ATRAS = 365;
 const MAX_RESULTADOS = 10;
 const ROLES_PERMITIDOS = ["admin", "encargado_expedicion"];
@@ -125,11 +130,11 @@ serve(async (req) => {
         if (q.length < 3) return responder({ error: "Escribí al menos 3 letras" }, 400);
         for (const palabra of q.split(/\s+/)) dominio.push(["partner_id", "ilike", palabra]);
       }
-      // Con el número completo se muestra aunque no esté vendido (para avisar por qué no se puede elegir)
+      // Con el número completo se muestra aunque no se pueda cargar (para avisar por qué)
       if (!numeroCompleto) {
         dominio.push(["date_order", ">=", fechaLimite()]);
         if (todos) dominio.push(["state", "!=", "cancel"]);
-        else dominio.push(["state", "=", ESTADO_VENDIDO]);
+        else dominio.push(["state", "in", ESTADOS_CARGABLES]);
       }
 
       const r = await ejecutar("sale.order", "search_read", [dominio], {
@@ -147,7 +152,7 @@ serve(async (req) => {
         monto: o.amount_total,
         fecha: fechaIso(o.date_order),
         estado_odoo: o.state,
-        vendido: o.state === ESTADO_VENDIDO,
+        vendido: ESTADOS_CARGABLES.includes(o.state),
         cliente_odoo_id: o.partner_id?.[0] ?? null,
       }));
       return responder({ resultados, hay_mas: filas.length > MAX_RESULTADOS });
@@ -164,8 +169,8 @@ serve(async (req) => {
       if (c.error) return responder({ error: c.error?.data?.message || "Error al leer el pedido" }, 400);
       const pedido = c.result?.[0];
       if (!pedido) return responder({ error: "El pedido no está en Odoo." }, 404);
-      if (pedido.state !== ESTADO_VENDIDO) {
-        return responder({ error: `El pedido ${pedido.name} no está en estado «Vendido».` }, 400);
+      if (!ESTADOS_CARGABLES.includes(pedido.state)) {
+        return responder({ error: `El pedido ${pedido.name} no está en estado ${NOMBRE_ESTADOS}.` }, 400);
       }
 
       const l = await ejecutar("sale.order.line", "read", [pedido.order_line || []], {

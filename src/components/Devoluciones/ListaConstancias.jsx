@@ -4,16 +4,22 @@ import { formatearFechaHora } from "../../utils/helpers";
 import { limpiarCliente } from "../../utils/ordenar";
 import { cargarConstancias } from "../../lib/notasCredito";
 import DetalleConstancia, { TIPOS_CONSTANCIA } from "./DetalleConstancia";
-import { IconoObservaciones } from "./Observaciones";
+import { CeldaObservaciones } from "./Observaciones";
 
-// Lista de cambios o de devoluciones rechazadas, con el formato de «Mis pedidos».
+// Lista de cambios, pendientes de entrega o devoluciones rechazadas, con el formato de «Mis pedidos».
 // Usa los estilos de ListaNotasCredito (CSS_NC), que la página ya carga.
 
-// Cambios: pendiente → realizado. Rechazadas: quedan registradas al cargarlas.
+// Cambios y pendientes de entrega: pendiente → realizado/entregado.
+// Rechazadas: quedan registradas al cargarlas.
 const PESTANAS = {
   cambio: [
     { key: "pendiente", label: "Pendientes", color: "#d97706", bg: "rgba(217, 119, 6, 0.14)" },
     { key: "realizada", label: "Realizados", color: "#16a34a", bg: "rgba(22, 163, 74, 0.12)" },
+    { key: "anulada", label: "Anulados", color: "#64748b", bg: "rgba(100, 116, 139, 0.14)" },
+  ],
+  pendiente_entrega: [
+    { key: "pendiente", label: "Pendientes", color: "#d97706", bg: "rgba(217, 119, 6, 0.14)" },
+    { key: "realizada", label: "Entregados", color: "#16a34a", bg: "rgba(22, 163, 74, 0.12)" },
     { key: "anulada", label: "Anulados", color: "#64748b", bg: "rgba(100, 116, 139, 0.14)" },
   ],
   rechazada: [
@@ -23,11 +29,12 @@ const PESTANAS = {
 };
 
 const COLUMNAS = [
-  { key: "id", label: "N°", ancho: 7, clase: "nc-col-nc" },
-  { key: "pedido", label: "Pedido", ancho: 14, clase: "nc-col-pedido" },
-  { key: "cliente", label: "Cliente", ancho: 34, clase: "" },
-  { key: "fecha", label: "Fecha", ancho: 15, clase: "nc-col-fecha" },
-  { key: "por", label: "Cargada por", ancho: 14, clase: "nc-col-por" },
+  { key: "id", label: "N°", ancho: 6, clase: "nc-col-nc" },
+  { key: "pedido", label: "Pedido", ancho: 12, clase: "nc-col-pedido" },
+  { key: "cliente", label: "Cliente", ancho: 25, clase: "" },
+  { key: "observaciones", label: "Observaciones", ancho: 22, clase: "nc-col-obs" },
+  { key: "fecha", label: "Fecha", ancho: 13, clase: "nc-col-fecha" },
+  { key: "por", label: "Cargada por", ancho: 13, clase: "nc-col-por" },
   { key: "articulos", label: "Artículos", ancho: 9, derecha: true, clase: "" },
 ];
 const TOTAL_ANCHO = COLUMNAS.reduce((a, c) => a + c.ancho, 0);
@@ -44,6 +51,8 @@ function valor(col, c) {
       return limpiarCliente(c.cliente).toLowerCase();
     case "fecha":
       return new Date(c.created_at).getTime();
+    case "observaciones":
+      return (c.observaciones || "").toLowerCase();
     case "por":
       return (c.creado_por_nombre || "").toLowerCase();
     case "articulos":
@@ -201,10 +210,13 @@ export default function ListaConstancias({ tipo, recargarKey = 0 }) {
                   </td>
                   <td className="nc-cli" style={{ fontWeight: 600 }} title={c.cliente}>
                     {limpiarCliente(c.cliente) || c.cliente}
-                    <IconoObservaciones texto={c.observaciones} />
                     <div className="nc-sub-movil">
                       {c.numero_pedido ? `#${c.numero_pedido} · ` : ""}N° {c.id} · {formatearFechaHora(c.created_at)}
+                      {c.observaciones ? <div className="nc-obs-movil">{c.observaciones}</div> : null}
                     </div>
+                  </td>
+                  <td className="nc-col-obs">
+                    <CeldaObservaciones texto={c.observaciones} />
                   </td>
                   <td className="nc-col-fecha">{formatearFechaHora(c.created_at)}</td>
                   <td className="nc-col-por">{c.creado_por_nombre || "—"}</td>

@@ -10,19 +10,23 @@ import FormularioCambio from "./FormularioCambio";
 import FormularioRechazada from "./FormularioRechazada";
 import { imprimirConstancia, TIPOS_CONSTANCIA } from "./DetalleConstancia";
 
-// Devoluciones: notas de crédito, cambios de mercadería, devoluciones rechazadas y la vista de Caja.
+// Devoluciones: notas de crédito, cambios de mercadería, pendientes de entrega,
+// devoluciones rechazadas y la vista de Caja.
 // Por ahora, en prueba: solo el administrador.
 
 const SECCIONES = [
   { key: "notas", label: "Notas de crédito", boton: "Nueva nota de crédito" },
   { key: "cambios", label: "Cambios", boton: "Nuevo cambio" },
+  { key: "pendientes", label: "Pendientes de entrega", boton: "Nuevo pendiente de entrega" },
   { key: "rechazadas", label: "Rechazadas", boton: "Nueva rechazada" },
   { key: "caja", label: "Caja", boton: null },
 ];
 
 const DESCRIPCION = {
-  notas: "Notas de crédito de pedidos vendidos. Caja las hace en Odoo y las marca como realizadas.",
+  notas: "Notas de crédito de pedidos ya entregados. Caja las hace en Odoo y las marca como realizadas.",
   cambios: "Cambios por la misma mercadería. Quedan pendientes hasta que se confirma que se hicieron.",
+  pendientes:
+    "Mercadería de un pedido ya facturado que el cliente todavía no se llevó. Queda pendiente hasta que se confirma la entrega.",
   rechazadas: "Devoluciones que no se aceptaron, con el motivo y lugar para las firmas del cliente y del responsable.",
   caja: "Notas de crédito para hacer en Odoo. Tocá una para ver el detalle y marcarla como realizada.",
 };
@@ -41,7 +45,7 @@ const CSS_SECCIONES = `
 export default function DevolucionesView() {
   const { esAdmin } = useAuth();
   const [seccion, setSeccion] = useState("notas");
-  const [formulario, setFormulario] = useState(null); // "notas" | "cambios" | "rechazadas"
+  const [formulario, setFormulario] = useState(null); // "notas" | "cambios" | "pendientes" | "rechazadas"
   const [recargarKey, setRecargarKey] = useState(0);
   const [creado, setCreado] = useState(null); // { tipo, registro }
 
@@ -62,7 +66,11 @@ export default function DevolucionesView() {
       return `Nota de crédito #${r.id} cargada · ${r.cliente} · ${pesos(r.total)}. Quedó pendiente para Caja.`;
     const t = TIPOS_CONSTANCIA[r.tipo];
     return `${t.nombre} #${r.id} guardad${t.o} · ${r.cliente}.${
-      r.tipo === "cambio" ? " Quedó pendiente hasta confirmar que se realizó." : ""
+      r.tipo === "cambio"
+        ? " Quedó pendiente hasta confirmar que se realizó."
+        : r.tipo === "pendiente_entrega"
+          ? " Quedó pendiente hasta confirmar la entrega."
+          : ""
     }`;
   };
 
@@ -123,10 +131,20 @@ export default function DevolucionesView() {
       {seccion === "notas" && <ListaNotasCredito key="gestion" modo="gestion" recargarKey={recargarKey} />}
       {seccion === "caja" && <ListaNotasCredito key="caja" modo="caja" recargarKey={recargarKey} />}
       {seccion === "cambios" && <ListaConstancias key="cambio" tipo="cambio" recargarKey={recargarKey} />}
+      {seccion === "pendientes" && (
+        <ListaConstancias key="pendiente_entrega" tipo="pendiente_entrega" recargarKey={recargarKey} />
+      )}
       {seccion === "rechazadas" && <ListaConstancias key="rechazada" tipo="rechazada" recargarKey={recargarKey} />}
 
       {formulario === "notas" && <FormularioNotaCredito onClose={() => setFormulario(null)} onCreada={alCrear("notas")} />}
       {formulario === "cambios" && <FormularioCambio onClose={() => setFormulario(null)} onCreada={alCrear("cambios")} />}
+      {formulario === "pendientes" && (
+        <FormularioCambio
+          tipo="pendiente_entrega"
+          onClose={() => setFormulario(null)}
+          onCreada={alCrear("pendientes")}
+        />
+      )}
       {formulario === "rechazadas" && (
         <FormularioRechazada onClose={() => setFormulario(null)} onCreada={alCrear("rechazadas")} />
       )}

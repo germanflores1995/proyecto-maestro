@@ -6,10 +6,19 @@ import { anularConstancia, cantidadTexto, marcarConstanciaRealizada } from "../.
 import { imprimirComprobante } from "../../lib/imprimir";
 import { BloqueObservaciones } from "./Observaciones";
 
-// Cambios y devoluciones rechazadas: detalle, impresión, «realizado» (cambios) y anulación
+// Cambios, pendientes de entrega y devoluciones rechazadas:
+// detalle, impresión, «realizado» (cambios y pendientes de entrega) y anulación
 
 export const TIPOS_CONSTANCIA = {
   cambio: { titulo: "ORDEN DE CAMBIO", archivo: "orden_de_cambio", nombre: "Cambio", nombrePlural: "cambios", o: "o" },
+  pendiente_entrega: {
+    titulo: "PENDIENTE DE ENTREGA",
+    archivo: "pendiente_de_entrega",
+    nombre: "Pendiente de entrega",
+    nombrePlural: "pendientes de entrega",
+    o: "o",
+    labelRealizada: "Entregado",
+  },
   rechazada: {
     titulo: "DEVOLUCIÓN RECHAZADA",
     archivo: "devolucion_rechazada",
@@ -24,6 +33,7 @@ export const SENTIDOS = {
   vuelve: "Mercadería que se cambia",
   lleva: "Se lleva el cliente",
   rechazado: "Artículos rechazados",
+  entregar: "Mercadería pendiente de entrega",
 };
 
 const COLORES = {
@@ -40,7 +50,7 @@ export function estadoConstancia(c) {
     c.estado === "pendiente"
       ? "Pendiente"
       : c.estado === "realizada"
-        ? `Realizad${o}`
+        ? TIPOS_CONSTANCIA[c.tipo]?.labelRealizada || `Realizad${o}`
         : c.estado === "anulada"
           ? `Anulad${o}`
           : c.tipo === "rechazada"
@@ -65,7 +75,9 @@ export function imprimirConstancia(c) {
     titulo: tipo.titulo,
     archivo: tipo.archivo,
     numero: c.id,
-    estado: { texto: est.label, clase: est.clase },
+    // El sello solo se imprime si la constancia está anulada: el comprobante que se
+    // entrega al cliente no debe mostrar «Pendiente» ni «Realizado».
+    estado: c.estado === "anulada" ? { texto: est.label, clase: "anulada" } : null,
     fecha: c.created_at,
     pedido: c.numero_pedido,
     cliente: c.cliente,
@@ -83,7 +95,7 @@ export function imprimirConstancia(c) {
     firmas:
       c.tipo === "rechazada"
         ? ["Firma y aclaración del cliente", "Firma del responsable"]
-        : c.tipo === "cambio" && c.estado === "pendiente"
+        : (c.tipo === "cambio" || c.tipo === "pendiente_entrega") && c.estado === "pendiente"
           ? ["Firma y aclaración"]
           : [],
   });
@@ -151,7 +163,8 @@ export default function DetalleConstancia({ constancia: c, onClose, onCambio }) 
   const grupos = gruposDeItems(c.items);
   const vigente = c.estado === "registrada" || c.estado === "pendiente";
   const puedeAnular = vigente && (esAdmin || c.creado_por === perfil?.id);
-  const puedeRealizar = c.tipo === "cambio" && c.estado === "pendiente";
+  const puedeRealizar = (c.tipo === "cambio" || c.tipo === "pendiente_entrega") && c.estado === "pendiente";
+  const esEntrega = c.tipo === "pendiente_entrega";
 
   const ejecutar = async () => {
     setProcesando(true);
@@ -159,7 +172,7 @@ export default function DetalleConstancia({ constancia: c, onClose, onCambio }) 
     try {
       if (confirmando === "realizar") {
         await marcarConstanciaRealizada(c.id);
-        onCambio(`${tipo.nombre} #${c.id} marcad${tipo.o} como realizad${tipo.o}.`);
+        onCambio(`${tipo.nombre} #${c.id} marcad${tipo.o} como ${esEntrega ? "entregad" : "realizad"}${tipo.o}.`);
       } else {
         await anularConstancia(c.id);
         onCambio(`${tipo.nombre} #${c.id} anulad${tipo.o}.`);
@@ -225,10 +238,16 @@ export default function DetalleConstancia({ constancia: c, onClose, onCambio }) 
           )}
           {confirmando && (
             <div style={{ marginTop: 14, padding: "12px 14px", borderRadius: 10, border: "1px solid var(--warning)", background: "var(--warning-bg)", fontSize: 13 }}>
-              <strong>{confirmando === "realizar" ? "¿Ya se hizo el cambio?" : "¿Anular este registro?"}</strong>
+              <strong>
+                {confirmando === "realizar"
+                  ? esEntrega
+                    ? "¿Ya se entregó la mercadería?"
+                    : "¿Ya se hizo el cambio?"
+                  : "¿Anular este registro?"}
+              </strong>
               <div style={{ marginTop: 3 }}>
                 {confirmando === "realizar"
-                  ? "Queda registrado como realizado, con tu nombre y la hora."
+                  ? `Queda registrado como ${esEntrega ? "entregado" : "realizado"}, con tu nombre y la hora.`
                   : "Queda guardado como anulado y deja de figurar entre los vigentes."}
               </div>
             </div>
@@ -243,7 +262,7 @@ export default function DetalleConstancia({ constancia: c, onClose, onCambio }) 
               </button>
               <button className={confirmando === "realizar" ? "btn btn-success" : "btn btn-primary"} onClick={ejecutar} disabled={procesando}>
                 {procesando ? <span className="spinner" /> : null}
-                {confirmando === "realizar" ? "Sí, se realizó" : "Sí, anular"}
+                {confirmando === "realizar" ? (esEntrega ? "Sí, se entregó" : "Sí, se realizó") : "Sí, anular"}
               </button>
             </>
           ) : (
@@ -261,7 +280,7 @@ export default function DetalleConstancia({ constancia: c, onClose, onCambio }) 
               </button>
               {puedeRealizar && (
                 <button className="btn btn-success" onClick={() => setConfirmando("realizar")}>
-                  <Check size={15} /> Marcar como realizado
+                  <Check size={15} /> {esEntrega ? "Marcar como entregado" : "Marcar como realizado"}
                 </button>
               )}
             </>

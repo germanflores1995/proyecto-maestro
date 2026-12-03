@@ -1,21 +1,34 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ArrowUp, ArrowDown } from "lucide-react";
 import { ESTADOS } from "../../utils/constants";
 import { formatearMonto, formatearFechaHora } from "../../utils/helpers";
 import { limpiarCliente } from "../../utils/ordenar";
 
 // Columnas con ancho proporcional. La tabla ocupa todo el ancho sin scroll horizontal.
+// El ancho se puede cambiar arrastrando el borde del título, igual que en Expedición,
+// y queda guardado en el navegador (doble clic en el borde: vuelve al ancho original).
 // En celular se oculta "Vendedor" para que entren las demás.
 const COLUMNAS = [
-  { key: "numero", label: "Pedido", ancho: 10, clase: "" },
-  { key: "cliente", label: "Cliente", ancho: 27, clase: "" },
-  { key: "vendedor", label: "Vendedor", ancho: 12, clase: "mp-col-vend" },
-  { key: "comentario", label: "Comentario", ancho: 19, clase: "mp-col-com" },
-  { key: "entrega", label: "Entrega", ancho: 12, clase: "" },
-  { key: "monto", label: "Monto", ancho: 11, derecha: true, clase: "" },
-  { key: "estado", label: "Estado", ancho: 16, clase: "" },
+  { key: "numero", label: "Pedido", ancho: 10, min: 6, clase: "" },
+  { key: "cliente", label: "Cliente", ancho: 27, min: 12, clase: "" },
+  { key: "vendedor", label: "Vendedor", ancho: 12, min: 7, clase: "mp-col-vend" },
+  { key: "comentario", label: "Comentario", ancho: 19, min: 8, clase: "mp-col-com" },
+  { key: "entrega", label: "Entrega", ancho: 12, min: 8, clase: "" },
+  { key: "monto", label: "Monto", ancho: 11, min: 8, derecha: true, clase: "" },
+  { key: "estado", label: "Estado", ancho: 16, min: 9, clase: "" },
 ];
-const TOTAL_ANCHO = COLUMNAS.reduce((acc, c) => acc + c.ancho, 0);
+const ANCHOS_DEF = Object.fromEntries(COLUMNAS.map((c) => [c.key, c.ancho]));
+const CLAVE_ANCHOS = "maestro_anchos_mis_pedidos_v1";
+
+function leerAnchos() {
+  try {
+    const g = JSON.parse(localStorage.getItem(CLAVE_ANCHOS) || "null");
+    if (g && typeof g === "object") return { ...ANCHOS_DEF, ...g };
+  } catch {
+    /* sin almacenamiento: se usan los anchos por defecto */
+  }
+  return ANCHOS_DEF;
+}
 
 // Pestañas, igual que en Expedición
 const PESTANAS = [
@@ -30,9 +43,16 @@ const CSS = `
 .mp-tab { display: inline-flex; align-items: center; }
 .mp-tabla { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .mp-sub-com { display: none; }
+.mp-manija { position: absolute; top: 0; bottom: 0; right: -8px; width: 16px; cursor: col-resize; display: flex; justify-content: center; z-index: 1; }
+.mp-tabla th:last-child .mp-manija { right: 0; }
+.mp-manija i { width: 2px; height: 100%; background: var(--border-strong, #cbd2e0); border-radius: 2px; transition: background .12s; }
+.mp-manija:hover i { background: var(--primary); }
 
 @media (max-width: 640px) {
   .mp-col-com { display: none !important; }
+  .mp-manija { display: none !important; }
+  .mp-tabla { table-layout: auto !important; }
+  .mp-tabla col { width: auto !important; }
   .mp-sub-com { display: block; font-size: 11px; font-weight: 400; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 2px; }
   .mp-tabs { display: grid !important; grid-template-columns: 1fr 1fr; gap: 4px; overflow: visible !important; border-bottom: none; margin-bottom: 10px; }
   .mp-tab { display: inline-flex !important; align-items: center; justify-content: center; flex-wrap: wrap; white-space: normal !important; text-align: center; padding: 8px 6px !important; font-size: 12px !important; line-height: 1.25; }
@@ -86,6 +106,52 @@ function ordenPorDefecto(lista, pestana) {
 // (orden) sigue mandando sobre todo cuando está activo.
 export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar, onSelect, respetarOrden = false }) {
   const [pestana, setPestana] = useState("para_armar");
+  const [anchos, setAnchos] = useState(leerAnchos);
+  const anchosRef = useRef(anchos);
+  anchosRef.current = anchos;
+  const tablaRef = useRef(null);
+  const totalAncho = COLUMNAS.reduce((acc, c) => acc + anchos[c.key], 0);
+
+  const guardarAnchos = (a) => {
+    try {
+      localStorage.setItem(CLAVE_ANCHOS, JSON.stringify(a));
+    } catch {
+      /* ignorar: sin almacenamiento el ancho dura hasta recargar */
+    }
+  };
+
+  // Arrastrar el borde del título. El movimiento en píxeles se traduce al «peso»
+  // de la columna, porque los anchos son proporcionales y la tabla no tiene scroll.
+  const iniciarArrastre = (e, col) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX;
+    const w0 = anchosRef.current[col.key];
+    const total0 = COLUMNAS.reduce((acc, c) => acc + anchosRef.current[c.key], 0);
+    const anchoTabla = tablaRef.current?.offsetWidth || 1000;
+    const porPixel = total0 / anchoTabla;
+    const mover = (ev) => {
+      const w = Math.max(col.min, Math.min(total0, w0 + (ev.clientX - x0) * porPixel));
+      setAnchos((a) => ({ ...a, [col.key]: w }));
+    };
+    const soltar = () => {
+      window.removeEventListener("mousemove", mover);
+      window.removeEventListener("mouseup", soltar);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      guardarAnchos(anchosRef.current);
+    };
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    window.addEventListener("mousemove", mover);
+    window.addEventListener("mouseup", soltar);
+  };
+
+  const restablecer = (col) => {
+    const a = { ...anchosRef.current, [col.key]: col.ancho };
+    setAnchos(a);
+    guardarAnchos(a);
+  };
 
   const conteos = useMemo(
     () => Object.fromEntries(PESTANAS.map((t) => [t.key, pedidos.filter(enGrupo[t.key]).length])),
@@ -154,10 +220,10 @@ export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar
       </div>
 
       <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-        <table className="mp-tabla">
+        <table className="mp-tabla" ref={tablaRef}>
           <colgroup>
             {COLUMNAS.map((c) => (
-              <col key={c.key} className={c.clase} style={{ width: `${(c.ancho / TOTAL_ANCHO) * 100}%` }} />
+              <col key={c.key} className={c.clase} style={{ width: `${(anchos[c.key] / totalAncho) * 100}%` }} />
             ))}
           </colgroup>
           <thead>
@@ -184,11 +250,24 @@ export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar
                       overflow: "hidden",
                       textOverflow: "ellipsis",
                       borderBottom: "1px solid var(--border)",
+                      position: "relative",
                     }}
                   >
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
                       {c.label}
                       {activa && (orden.dir === 1 ? <ArrowUp size={11} /> : <ArrowDown size={11} />)}
+                    </span>
+                    <span
+                      className="mp-manija"
+                      onClick={(e) => e.stopPropagation()}
+                      onMouseDown={(e) => iniciarArrastre(e, c)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        restablecer(c);
+                      }}
+                      title="Arrastrá para cambiar el ancho (doble clic: restablecer)"
+                    >
+                      <i />
                     </span>
                   </th>
                 );

@@ -1,13 +1,18 @@
-import { useState } from "react";
-import { Check, Printer, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, Check, CheckCircle2, PackageCheck, Printer, Undo2, X } from "lucide-react";
 import { imprimirComprobante } from "../../lib/imprimir";
-import { BloqueObservaciones } from "./Observaciones";
+import { BloqueObservaciones, ObservacionesCaja } from "./Observaciones";
 import { useAuth } from "../../contexts/AuthContext";
 import { formatearFechaHora } from "../../utils/helpers";
 import {
   anularNotaCredito,
   cantidadTexto,
+  devolverStockOdoo,
+  guardarObservacionesCaja,
   marcarNotaRealizada,
+  marcarRetornoManual,
+  retornoHecho,
+  revisarRetornoStock,
   pesos,
   pesosUnitario,
 } from "../../lib/notasCredito";
@@ -90,7 +95,9 @@ export function imprimirNotaCredito(n) {
     titulo: "NOTA DE CRÉDITO",
     archivo: "nota_de_credito",
     numero: n.id,
-    estado: { texto: ESTADOS[n.estado]?.label, clase: n.estado },
+    // El sello solo se imprime si la nota está anulada: el comprobante que se entrega
+    // al cliente no debe mostrar «Pendiente» ni «Realizada».
+    estado: n.estado === "anulada" ? { texto: "Anulada", clase: "anulada" } : null,
     fecha: n.created_at,
     pedido: n.numero_pedido,
     cliente: n.cliente,
@@ -129,14 +136,114 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
   const [error, setError] = useState("");
   const est = ESTADOS[n.estado];
 
+  // Una nota cuyo stock ya volvió al almacén no se anula ni se vuelve a devolver
+  const yaDevuelto = retornoHecho(n);
+
   const puedeRealizar = modo === "caja" && n.estado === "pendiente";
-  const puedeAnular = modo === "gestion" && n.estado === "pendiente" && (esAdmin || n.creado_por === perfil?.id);
+  // Si el stock ya volvió, no se anula: la mercadería está adentro del almacén.
+  const puedeAnular =
+    modo === "gestion" && n.estado === "pendiente" && !yaDevuelto && (esAdmin || n.creado_por === perfil?.id);
+
+  // Observaciones de Caja: las escribe Caja y quedan guardadas en la nota.
+  // Se pueden editar mientras la nota no esté anulada; después quedan de lectura.
+  const puedeEscribirCaja = (modo === "caja" || esAdmin) && n.estado !== "anulada";
+  const [obsCaja, setObsCaja] = useState(n.observaciones_caja || "");
+  const [guardandoObs, setGuardandoObs] = useState(false);
+  const [obsGuardada, setObsGuardada] = useState(false);
+  const [errorObs, setErrorObs] = useState("");
+  const obsSinGuardar = (obsCaja || "").trim() !== (n.observaciones_caja || "").trim();
+
+  // Si la nota se recarga desde la base, el cuadro arranca de nuevo con lo guardado
+  useEffect(() => {
+    setObsCaja(n.observaciones_caja || "");
+    setObsGuardada(false);
+    setErrorObs("");
+  }, [n.id, n.observaciones_caja]);
+
+  // ---------- Retorno de mercadería al stock de Odoo ----------
+  // Lo manda quien recibe la mercadería en el depósito, no Caja.
+  // Siempre se revisa primero: la revisión no escribe nada en Odoo.
+  const puedeDevolverStock =
+    (esAdmin || perfil?.rol === "encargado_expedicion") && n.estado !== "anulada" && !yaDevuelto;
+  const [retorno, setRetorno] = useState(null); // respuesta de "revisar" o de "devolver"
+  const [retornando, setRetornando] = useState(false);
+  const [errorRetorno, setErrorRetorno] = useState("");
+
+  const revisarRetorno = async () => {
+    setRetornando(true);
+    setErrorRetorno("");
+    setRetorno(null);
+    const r = await revisarRetornoStock(n.id);
+    setRetornando(false);
+    if (!r.ok) {
+      setErrorRetorno(r.error || "No se pudo revisar el retorno.");
+      return;
+    }
+    if (r.ya_hecho) {
+      onCambio(`El stock de la nota #${n.id} ya había vuelto a Odoo (remito ${r.remito}).`);
+      return;
+    }
+    setRetorno(r);
+  };
+
+  const confirmarRetorno = async () => {
+    setRetornando(true);
+    setErrorRetorno("");
+    const r = await devolverStockOdoo(n.id);
+    setRetornando(false);
+    if (!r.ok) {
+      setErrorRetorno(r.error || "No se pudo devolver la mercadería.");
+      setRetorno(r.lineas ? r : null);
+      return;
+    }
+    onCambio(r.mensaje || `El stock de la nota #${n.id} volvió a Odoo.`);
+  };
+
+  const marcarAMano = async () => {
+    setRetornando(true);
+    setErrorRetorno("");
+    try {
+      await marcarRetornoManual(n.id, "Se devolvió a mano en Odoo.");
+      onCambio(`La nota #${n.id} quedó marcada como ya devuelta en Odoo.`);
+    } catch (e) {
+      setErrorRetorno(e.message);
+      setRetornando(false);
+    }
+  };
+
+  const pieObsCaja =
+    n.observaciones_caja && n.observaciones_caja_at
+      ? `${n.observaciones_caja_por_nombre || "Caja"} · ${formatearFechaHora(n.observaciones_caja_at)}`
+      : null;
+
+  // Devuelve true si quedó guardado (o si no había nada nuevo que guardar)
+  const guardarObs = async ({ avisar = true } = {}) => {
+    if (!obsSinGuardar) {
+      if (avisar) setObsGuardada(true);
+      return true;
+    }
+    setGuardandoObs(true);
+    setErrorObs("");
+    try {
+      await guardarObservacionesCaja(n.id, obsCaja.trim());
+      setObsGuardada(true);
+      setGuardandoObs(false);
+      if (avisar) onCambio(`Observaciones guardadas en la nota de crédito #${n.id}.`);
+      return true;
+    } catch (e) {
+      setErrorObs(e.message);
+      setGuardandoObs(false);
+      return false;
+    }
+  };
 
   const ejecutar = async () => {
     setProcesando(true);
     setError("");
     try {
       if (confirmando === "realizar") {
+        // Lo que Caja escribió recién se guarda antes de cerrar la nota
+        if (obsSinGuardar) await guardarObservacionesCaja(n.id, obsCaja.trim());
         await marcarNotaRealizada(n.id);
         onCambio(`Nota de crédito #${n.id} marcada como realizada.`);
       } else {
@@ -192,6 +299,118 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
 
           <BloqueObservaciones texto={n.observaciones} />
 
+          {(puedeEscribirCaja || n.observaciones_caja) && (
+            <ObservacionesCaja
+              valor={obsCaja}
+              onCambio={(v) => {
+                setObsCaja(v);
+                setObsGuardada(false);
+                setErrorObs("");
+              }}
+              onGuardar={guardarObs}
+              guardando={guardandoObs}
+              guardado={obsGuardada && !obsSinGuardar}
+              error={errorObs}
+              pie={pieObsCaja}
+              soloLectura={!puedeEscribirCaja}
+            />
+          )}
+
+          {/* Retorno de mercadería al stock de Odoo */}
+          {yaDevuelto ? (
+            <div style={{ marginBottom: 14, padding: "11px 13px", borderRadius: 10, border: "1px solid var(--success)", background: "var(--success-bg)" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, color: "var(--success)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                <CheckCircle2 size={15} /> La mercadería ya volvió al stock
+              </div>
+              <div style={{ fontSize: 13, marginTop: 4 }}>
+                {n.retorno_picking_id
+                  ? `Remito ${n.retorno_picking_nombre || n.retorno_picking_id}`
+                  : "Se devolvió a mano en Odoo"}
+                {n.retorno_at ? ` · ${formatearFechaHora(n.retorno_at)}` : ""}
+                {n.retorno_por_nombre ? ` · ${n.retorno_por_nombre}` : ""}
+              </div>
+            </div>
+          ) : (
+            puedeDevolverStock && (
+              <div style={{ marginBottom: 14, padding: "11px 13px", borderRadius: 10, border: "1px solid var(--border)", borderLeft: "4px solid var(--primary)" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 800, color: "var(--primary)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                  <Undo2 size={15} /> Devolver la mercadería al stock
+                </div>
+                <p style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 4 }}>
+                  Devuelve estos artículos al almacén en Odoo. No hace la nota de crédito: eso lo sigue haciendo Caja.
+                </p>
+
+                {n.retorno_error && !retorno && (
+                  <div style={{ marginTop: 8, fontSize: 12.5, color: "var(--danger)" }}>
+                    <AlertTriangle size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+                    El último intento falló: {n.retorno_error}
+                  </div>
+                )}
+
+                {errorRetorno && (
+                  <div style={{ marginTop: 8, padding: "9px 11px", borderRadius: 8, background: "var(--danger-bg)", color: "var(--danger)", fontSize: 12.5 }}>
+                    {errorRetorno}
+                  </div>
+                )}
+
+                {retorno && (
+                  <div style={{ marginTop: 10 }}>
+                    {retorno.devoluciones_previas?.length > 0 && (
+                      <div style={{ marginBottom: 8, padding: "9px 11px", borderRadius: 8, background: "var(--warning-bg)", color: "var(--warning)", fontSize: 12.5, fontWeight: 600 }}>
+                        <AlertTriangle size={13} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+                        Este pedido ya tiene {retorno.devoluciones_previas.length === 1 ? "una devolución" : `${retorno.devoluciones_previas.length} devoluciones`} en Odoo
+                        ({retorno.devoluciones_previas.map((d) => d.name).join(", ")}). Si esta mercadería ya volvió,
+                        usá «Ya se devolvió a mano» y no mandes otra devolución.
+                      </div>
+                    )}
+                    <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-muted)", marginBottom: 5 }}>
+                      Qué se va a devolver
+                    </div>
+                    {retorno.lineas?.map((l, k) => (
+                      <div key={k} style={{ fontSize: 12.5, padding: "5px 0", borderBottom: "1px solid var(--border)" }}>
+                        <span style={{ fontWeight: 600 }}>{cantidadTexto(l.se_devuelve || 0)}</span> de {cantidadTexto(l.pedida)} · {l.producto}
+                        {l.codigo ? <span style={{ color: "var(--text-muted)" }}> ({l.codigo})</span> : null}
+                        {l.problema ? (
+                          <div style={{ color: "var(--danger)", marginTop: 2 }}>{l.problema}</div>
+                        ) : l.entregas?.length ? (
+                          <div style={{ color: "var(--text-muted)", marginTop: 2 }}>Desde {l.entregas.join(", ")}</div>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div style={{ display: "flex", gap: 9, marginTop: 11, flexWrap: "wrap" }}>
+                  {!retorno ? (
+                    <button className="btn btn-ghost" onClick={revisarRetorno} disabled={retornando || procesando}>
+                      {retornando ? <span className="spinner" /> : <Undo2 size={15} />} Revisar qué se devolvería
+                    </button>
+                  ) : (
+                    <>
+                      <button className="btn btn-ghost" onClick={() => { setRetorno(null); setErrorRetorno(""); }} disabled={retornando}>
+                        Volver
+                      </button>
+                      {retorno.puede_devolver && (
+                        <button className="btn btn-primary" onClick={confirmarRetorno} disabled={retornando || procesando}>
+                          {retornando ? <span className="spinner" /> : <PackageCheck size={15} />} Devolver a stock en Odoo
+                        </button>
+                      )}
+                      <button
+                        className="btn btn-ghost"
+                        onClick={marcarAMano}
+                        disabled={retornando || procesando}
+                        title="No toca Odoo: solo deja registrado que la devolución ya se hizo, para que la app no vuelva a ofrecerla"
+                        style={{ marginLeft: "auto" }}
+                      >
+                        <CheckCircle2 size={15} /> Ya se devolvió a mano
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )
+          )}
+
           <TablaItems items={n.items} total={n.total} />
 
           {error && (
@@ -209,7 +428,7 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
               </strong>
               <div style={{ marginTop: 3 }}>
                 {confirmando === "realizar"
-                  ? "Queda registrada como realizada y sale de pendientes."
+                  ? `Queda registrada como realizada y sale de pendientes.${obsSinGuardar ? " También se guardan las observaciones que acabás de escribir." : ""}`
                   : "Caja deja de verla y sus cantidades vuelven a quedar disponibles para devolver."}
               </div>
             </div>

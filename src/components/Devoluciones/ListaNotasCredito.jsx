@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, History, LayoutGrid, List as ListIcon, RefreshCw, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, History, LayoutGrid, List as ListIcon, RefreshCw, Search, Undo2 } from "lucide-react";
 import { formatearFechaHora } from "../../utils/helpers";
 import { limpiarCliente } from "../../utils/ordenar";
 import { usePreferencia } from "../../hooks/usePreferencia";
-import { cargarNotasCredito, pesos } from "../../lib/notasCredito";
+import { cargarNotasCredito, pesos, retornoHecho } from "../../lib/notasCredito";
 import DetalleNotaCredito from "./DetalleNotaCredito";
-import { IconoObservaciones } from "./Observaciones";
+import { CeldaObservaciones, IconoObservaciones } from "./Observaciones";
 
 // Lista de notas de crédito con el mismo formato que «Mis pedidos»:
 // pestañas con contador, tabla (por defecto) o tarjetas, y el detalle se abre al tocar una nota.
@@ -32,13 +32,14 @@ const FECHA = {
 };
 
 const COLUMNAS = [
-  { key: "nc", label: "NC", ancho: 7, clase: "nc-col-nc" },
-  { key: "pedido", label: "Pedido", ancho: 13, clase: "nc-col-pedido" },
-  { key: "cliente", label: "Cliente", ancho: 30, clase: "" },
-  { key: "fecha", label: "Fecha", ancho: 14, clase: "nc-col-fecha" },
-  { key: "por", label: "Cargada por", ancho: 13, clase: "nc-col-por" },
-  { key: "total", label: "Total", ancho: 12, derecha: true, clase: "" },
-  { key: "estado", label: "Estado", ancho: 11, clase: "nc-col-estado" },
+  { key: "nc", label: "NC", ancho: 6, clase: "nc-col-nc" },
+  { key: "pedido", label: "Pedido", ancho: 11, clase: "nc-col-pedido" },
+  { key: "cliente", label: "Cliente", ancho: 23, clase: "" },
+  { key: "observaciones", label: "Observaciones", ancho: 19, clase: "nc-col-obs" },
+  { key: "fecha", label: "Fecha", ancho: 12, clase: "nc-col-fecha" },
+  { key: "por", label: "Cargada por", ancho: 11, clase: "nc-col-por" },
+  { key: "total", label: "Total", ancho: 10, derecha: true, clase: "" },
+  { key: "estado", label: "Estado", ancho: 10, clase: "nc-col-estado" },
 ];
 const TOTAL_ANCHO = COLUMNAS.reduce((a, c) => a + c.ancho, 0);
 
@@ -75,10 +76,11 @@ export const CSS_NC = `
   .mp-pagina { padding: 12px 12px 40px !important; }
   .mp-titulo { font-size: 20px !important; }
   .nc-buscar { flex: 1 1 100%; }
-  .nc-col-por, .nc-col-estado, .nc-col-fecha, .nc-col-nc, .nc-col-pedido { display: none !important; }
+  .nc-col-por, .nc-col-estado, .nc-col-fecha, .nc-col-nc, .nc-col-pedido, .nc-col-obs { display: none !important; }
   .nc-tabla { table-layout: auto; }
   .nc-tabla col { width: auto !important; }
   .nc-tabla td.nc-cli { white-space: normal; word-break: break-word; }
+  .nc-obs-movil { margin-top: 3px; font-style: italic; }
   .nc-sub-movil { display: block; font-size: 11px; font-weight: 400; color: var(--text-muted); white-space: normal; margin-top: 2px; }
   .nc-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); overflow: visible; border-bottom: none; }
   .nc-tab { justify-content: center; padding: 8px 6px; font-size: 12px; }
@@ -98,6 +100,8 @@ function valor(col, n, pestana) {
       return limpiarCliente(n.cliente).toLowerCase();
     case "fecha":
       return new Date(n[FECHA[pestana].campo] || n.created_at).getTime();
+    case "observaciones":
+      return (n.observaciones || "").toLowerCase();
     case "por":
       return (n.creado_por_nombre || "").toLowerCase();
     case "total":
@@ -273,14 +277,20 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
                 const fecha = n[FECHA[pestana].campo] || n.created_at;
                 return (
                   <tr key={n.id} onClick={() => setAbierta(n)}>
-                    <td className="nc-col-nc" style={{ fontWeight: 700, color: "var(--text-muted)" }}>#{n.id}</td>
+                    <td className="nc-col-nc" style={{ fontWeight: 700, color: "var(--text-muted)" }}>
+                      #{n.id}
+                      <IconoRetorno nota={n} />
+                    </td>
                     <td className="nc-col-pedido" style={{ fontWeight: 600 }}>{n.numero_pedido}</td>
                     <td className="nc-cli" style={{ fontWeight: 600 }} title={n.cliente}>
                       {cliente}
-                      <IconoObservaciones texto={n.observaciones} />
                       <div className="nc-sub-movil">
                         #{n.numero_pedido} · NC #{n.id} · {formatearFechaHora(fecha)} · {n.items.length} {n.items.length === 1 ? "producto" : "productos"}
+                        {n.observaciones ? <div className="nc-obs-movil">{n.observaciones}</div> : null}
                       </div>
+                    </td>
+                    <td className="nc-col-obs">
+                      <CeldaObservaciones texto={n.observaciones} />
                     </td>
                     <td className="nc-col-fecha">{formatearFechaHora(fecha)}</td>
                     <td className="nc-col-por">{n.creado_por_nombre || "—"}</td>
@@ -322,6 +332,7 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
                     <h4 style={{ fontFamily: "Montserrat, sans-serif", fontSize: 14.5, fontWeight: 700, marginTop: 2 }}>
                       {limpiarCliente(n.cliente) || n.cliente}
                       <IconoObservaciones texto={n.observaciones} />
+                      <IconoRetorno nota={n} />
                     </h4>
                     <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>
                       {n.creado_por_nombre || "—"} · {n.items.length} {n.items.length === 1 ? "producto" : "productos"}
@@ -347,5 +358,39 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
         <DetalleNotaCredito nota={abierta} modo={modo} onClose={() => setAbierta(null)} onCambio={alCambiar} />
       )}
     </div>
+  );
+}
+
+// Marca si el stock de la nota ya volvió a Odoo. Sirve para trabajar la cola de
+// pendientes sin tener que abrir nota por nota.
+function IconoRetorno({ nota }) {
+  if (retornoHecho(nota)) {
+    return (
+      <span
+        title={
+          nota.retorno_picking_nombre || nota.retorno_picking_id
+            ? `Stock devuelto · remito ${nota.retorno_picking_nombre || nota.retorno_picking_id}`
+            : "Stock devuelto (se hizo a mano en Odoo)"
+        }
+        aria-label="Stock devuelto"
+        style={{ color: "var(--success)", marginLeft: 5, verticalAlign: "-2px", display: "inline-flex" }}
+      >
+        <CheckCircle2 size={13} />
+      </span>
+    );
+  }
+  if (nota.estado === "anulada") return null;
+  return (
+    <span
+      title={
+        nota.retorno_error
+          ? `El stock todavía no volvió a Odoo. Último intento: ${nota.retorno_error}`
+          : "El stock todavía no volvió a Odoo"
+      }
+      aria-label="Stock sin devolver"
+      style={{ color: nota.retorno_error ? "var(--danger)" : "var(--text-muted)", marginLeft: 5, verticalAlign: "-2px", display: "inline-flex" }}
+    >
+      <Undo2 size={13} />
+    </span>
   );
 }

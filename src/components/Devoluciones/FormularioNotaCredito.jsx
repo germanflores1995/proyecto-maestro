@@ -11,13 +11,15 @@ import {
   crearNotaCredito,
   detallePedidoOdoo,
   devueltoPorLinea,
+  etiquetaEstadoOdoo,
   pesos,
   pesosUnitario,
   redondear,
 } from "../../lib/notasCredito";
 
 // Nueva nota de crédito, en una ventana como «Nuevo pedido»:
-// 1) buscar el pedido vendido, 2) elegir productos y cantidades, 3) revisar y confirmar.
+// 1) buscar el pedido («Vendido» o «Control de venta»), 2) elegir productos y cantidades,
+// 3) revisar y confirmar.
 
 const CSS = `
 .fnc-res { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%; text-align: left; padding: 11px 14px; border: none; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; font: inherit; }
@@ -82,7 +84,7 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
       setResultados(r.resultados || []);
       setHayMas(!!r.hay_mas);
       setMostrarResultados(true);
-      // Si hay un único pedido vendido, se elige solo
+      // Si hay un único pedido que se pueda cargar, se elige solo
       const vendidos = (r.resultados || []).filter((x) => x.vendido);
       if ((r.resultados || []).length === 1 && vendidos.length === 1) elegirPedido(vendidos[0]);
     } catch (e) {
@@ -258,8 +260,8 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
                 </div>
                 {!pedido && resultados === null && !buscando && (
                   <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>
-                    Solo pedidos en estado «Vendido» del último año. Escribí el número completo, los últimos dígitos o parte
-                    del nombre del cliente, y tocá Buscar.
+                    Pedidos en estado «Vendido» o «Control de venta» del último año. Escribí el número completo, los últimos
+                    dígitos o parte del nombre del cliente, y tocá Buscar.
                   </p>
                 )}
               </div>
@@ -274,7 +276,9 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
               {resultados && mostrarResultados && (
                 <div className="form-group">
                   {resultados.length === 0 ? (
-                    <p style={{ fontSize: 13, color: "var(--text-muted)" }}>No hay pedidos vendidos que coincidan.</p>
+                    <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+                      No hay pedidos en «Vendido» ni «Control de venta» que coincidan.
+                    </p>
                   ) : (
                     <>
                       <div className="fnc-lista">
@@ -284,7 +288,7 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
                             className="fnc-res"
                             disabled={!r.vendido || cargandoDetalle}
                             onClick={() => elegirPedido(r)}
-                            title={r.vendido ? "" : "Solo se pueden devolver pedidos en estado «Vendido»"}
+                            title={r.vendido ? "" : "Solo pedidos en estado «Vendido» o «Control de venta»"}
                           >
                             <div style={{ minWidth: 0 }}>
                               <div style={{ fontWeight: 700, fontSize: 14, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -292,7 +296,9 @@ export default function FormularioNotaCredito({ onClose, onCreada }) {
                               </div>
                               <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
                                 #{r.numero_pedido} · {formatearFechaHora(r.fecha)}
-                                {!r.vendido ? " · No está en «Vendido»" : ""}
+                                {" · "}
+                                {etiquetaEstadoOdoo(r.estado_odoo)}
+                                {!r.vendido ? " · No se puede cargar" : ""}
                               </div>
                             </div>
                             <div style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{pesos(r.monto)}</div>

@@ -14,7 +14,7 @@
 //
 // Salida: { simulado, resultados: [{ numero, estado_odoo, clasificacion, entregas, faltantes, accion, detalle? }] }
 //   clasificacion (estado de la entrega en Odoo, DESPUÉS de la acción):
-//     validada | pendiente | sin_stock | borrador | sin_entrega | cancelada | no_encontrado
+//     validada | pendiente | sin_stock | sin_movimientos | borrador | sin_entrega | cancelada | no_encontrado
 //   accion (solo en "validar"):
 //     validada       → se validó ahora
 //     se_validaria   → (simulación) está lista y se validaría
@@ -60,9 +60,20 @@ async function odooCall(service: string, method: string, args: any[]) {
   return res.json();
 }
 
+// Odoo levanta este error cuando se le pide «Comprobar disponibilidad» sobre una entrega
+// que no tiene ningún movimiento por reservar: o ya se completó, o sus líneas quedaron
+// hechas o canceladas. No es una falla de permisos ni de conexión.
+const NADA_QUE_RESERVAR = /nothing to check the availability for|nada que comprobar/i;
+
+const esNadaQueReservar = (r: any) =>
+  NADA_QUE_RESERVAR.test(String(r?.error?.data?.message || r?.error?.message || ""));
+
 // Mensaje legible de un error de Odoo
 function mensajeOdoo(r: any, accion = "leer las entregas"): string {
   const msg: string = r?.error?.data?.message || r?.error?.message || "Error de Odoo";
+  if (NADA_QUE_RESERVAR.test(msg)) {
+    return "La entrega no tiene movimientos pendientes de reservar: en Odoo ya se completó, o sus líneas quedaron hechas o canceladas. Hay que revisarla a mano.";
+  }
   if (/access|acceso|permission|permiso/i.test(msg)) {
     return `El usuario de Odoo «${ODOO_LOGIN}» no tiene permiso para ${accion}. (${msg})`;
   }
@@ -101,9 +112,13 @@ function clasificar(orden: any | null, entregas: any[], movimientos: any[]): Cla
   // Stock que falta reservar en las entregas pendientes
   const idsPend = new Set(pendientes.map((p) => p.id));
   const faltantes: Faltante[] = [];
+  // Movimientos que Odoo todavía puede reservar. Si no hay ninguno, no se le puede pedir
+  // «Comprobar disponibilidad»: contesta «Nothing to check the availability for».
+  let porReservar = 0;
   for (const m of movimientos) {
     if (!idsPend.has(m.picking_id?.[0])) continue;
-    if (m.state === "done" || m.state === "cancel") continue;
+    if (m.state === "done" || m.state === "cancel" || m.state === "draft") continue;
+    porReservar++;
     const falta = Number(m.product_uom_qty || 0) - Number(m.reserved_availability || 0);
     if (falta > TOLERANCIA) {
       faltantes.push({ producto: m.product_id?.[1] ?? "Producto", faltan: Math.round(falta * 100) / 100 });
@@ -112,6 +127,11 @@ function clasificar(orden: any | null, entregas: any[], movimientos: any[]): Cla
 
   if (pendientes.some((p) => p.state === "draft")) {
     return { clasificacion: "borrador", entregas: lista, faltantes };
+  }
+  // La entrega figura pendiente pero no le queda nada por mover: se completó por otro lado
+  // o sus líneas están hechas o canceladas. No se puede validar desde acá.
+  if (!porReservar) {
+    return { clasificacion: "sin_movimientos", entregas: lista, faltantes: [] };
   }
   if (faltantes.length || pendientes.some((p) => ["waiting", "confirmed"].includes(p.state))) {
     return { clasificacion: "sin_stock", entregas: lista, faltantes };
@@ -189,9 +209,25 @@ async function validarPedido(
       .filter((p) => p.picking_type_code === "outgoing" && !["done", "cancel", "draft"].includes(p.state))
       .map((p) => p.id);
 
+    // Solo las entregas que tienen algún movimiento que Odoo pueda reservar. Pedirle
+    // «Comprobar disponibilidad» sobre una entrega sin movimientos pendientes hace que
+    // responda «Nothing to check the availability for» y aborte todo el pedido.
+    const conMovimientos = new Set(
+      movimientosIniciales
+        .filter((m) => !["draft", "cancel", "done"].includes(m.state))
+        .map((m) => m.picking_id?.[0]),
+    );
+    const aComprobar = idsPendientes.filter((id) => conMovimientos.has(id));
+
     // 1) Comprobar disponibilidad (reserva el stock que haya)
-    const rA = await ex("stock.picking", "action_assign", [idsPendientes]);
-    if (rA.error) throw new Error(mensajeOdoo(rA, "comprobar la disponibilidad"));
+    if (aComprobar.length) {
+      const rA = await ex("stock.picking", "action_assign", [aComprobar]);
+      // Si entre la lectura y este momento la entrega se completó por otro lado, Odoo
+      // contesta lo mismo. Tampoco es un error: se sigue y se relee cómo quedó.
+      if (rA.error && !esNadaQueReservar(rA)) {
+        throw new Error(mensajeOdoo(rA, "comprobar la disponibilidad"));
+      }
+    }
 
     // 2) Releer cómo quedó
     const l1 = await leerEntregas(ex, idsEntregas);

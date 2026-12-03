@@ -2,11 +2,44 @@ import { useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import { formatearFechaHora } from "../../utils/helpers";
 import { limpiarCliente } from "../../utils/ordenar";
-import { buscarPedidosVendidos, cantidadTexto, crearConstancia, detallePedidoOdoo, pesos } from "../../lib/notasCredito";
+import {
+  buscarPedidosVendidos,
+  cantidadTexto,
+  crearConstancia,
+  detallePedidoOdoo,
+  etiquetaEstadoOdoo,
+  pesos,
+} from "../../lib/notasCredito";
 import { CampoObservaciones } from "./Observaciones";
 
-// Cambio: pedido vendido y la mercadería que el cliente cambia (por la misma mercadería).
-// Queda pendiente hasta que se confirma que el cambio se realizó.
+// Un mismo formulario para dos cosas que se cargan igual: se busca un pedido que ya salió
+// («Vendido» o «Control de venta») y se tildan artículos de ese pedido. Lo único que cambia son los textos y el sentido.
+//   tipo "cambio"            → mercadería que el cliente cambia
+//   tipo "pendiente_entrega" → mercadería que el cliente todavía no se llevó
+// Las dos nacen pendientes y se confirman después con un botón.
+
+const TEXTOS = {
+  cambio: {
+    sentido: "vuelve",
+    titulo: "Nuevo cambio",
+    obsEjemplo: "Ej: falla de fábrica, cambio por la misma medida...",
+    etiquetaLista: "Mercadería que se cambia * (tildá y poné la cantidad)",
+    columna: "Cambia",
+    ariaCantidad: "Cantidad que cambia de",
+    contador: "para cambiar",
+    boton: "Guardar cambio",
+  },
+  pendiente_entrega: {
+    sentido: "entregar",
+    titulo: "Nuevo pendiente de entrega",
+    obsEjemplo: "Ej: no había stock, queda para entregar cuando llegue...",
+    etiquetaLista: "Mercadería que queda pendiente de entrega * (tildá y poné la cantidad)",
+    columna: "Pendiente",
+    ariaCantidad: "Cantidad pendiente de",
+    contador: "pendientes de entrega",
+    boton: "Guardar pendiente",
+  },
+};
 
 const etiqueta = { fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em" };
 const aNumero = (txt) => Number(String(txt).replace(",", "."));
@@ -27,7 +60,8 @@ const CSS = `
 .fc-res:disabled { cursor: not-allowed; opacity: 0.55; }
 `;
 
-export default function FormularioCambio({ onClose, onCreada }) {
+export default function FormularioCambio({ onClose, onCreada, tipo = "cambio" }) {
+  const t = TEXTOS[tipo] || TEXTOS.cambio;
   const [texto, setTexto] = useState("");
   const [buscando, setBuscando] = useState(false);
   const [resultados, setResultados] = useState(null);
@@ -103,7 +137,7 @@ export default function FormularioCambio({ onClose, onCreada }) {
     setGuardando(true);
     const items = [
       ...vuelve.map((l) => ({
-        sentido: "vuelve",
+        sentido: t.sentido,
         linea_odoo_id: l.linea_odoo_id,
         codigo: l.codigo,
         producto: l.producto,
@@ -118,10 +152,10 @@ export default function FormularioCambio({ onClose, onCreada }) {
     };
     try {
       const obs = observaciones.trim();
-      const id = await crearConstancia({ tipo: "cambio", cliente, items, pedido, observaciones: obs });
+      const id = await crearConstancia({ tipo, cliente, items, pedido, observaciones: obs });
       onCreada({
         id,
-        tipo: "cambio",
+        tipo,
         estado: "pendiente",
         created_at: new Date().toISOString(),
         numero_pedido: pedido.numero_pedido,
@@ -144,7 +178,7 @@ export default function FormularioCambio({ onClose, onCreada }) {
       <style>{CSS}</style>
       <div className="modal" style={{ maxWidth: 820 }}>
         <div className="modal-header">
-          <h3 style={{ fontFamily: "Montserrat, sans-serif", fontSize: 16, fontWeight: 700 }}>Nuevo cambio</h3>
+          <h3 style={{ fontFamily: "Montserrat, sans-serif", fontSize: 16, fontWeight: 700 }}>{t.titulo}</h3>
           <button className="btn-icon" onClick={cerrar} aria-label="Cerrar">
             <X size={18} />
           </button>
@@ -169,7 +203,7 @@ export default function FormularioCambio({ onClose, onCreada }) {
               </button>
             </div>
             {!pedido && !resultados && (
-              <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>Solo pedidos en estado «Vendido» del último año.</p>
+              <p style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 6 }}>Pedidos en estado «Vendido» o «Control de venta» del último año.</p>
             )}
           </div>
 
@@ -182,7 +216,9 @@ export default function FormularioCambio({ onClose, onCreada }) {
           {resultados && (
             <div className="form-group">
               {resultados.length === 0 ? (
-                <p style={{ fontSize: 13, color: "var(--text-muted)" }}>No hay pedidos vendidos que coincidan.</p>
+                <p style={{ fontSize: 13, color: "var(--text-muted)" }}>
+                  No hay pedidos en «Vendido» ni «Control de venta» que coincidan.
+                </p>
               ) : (
                 <div style={{ border: "1px solid var(--border)", borderRadius: 10, overflow: "hidden" }}>
                   {resultados.map((r) => (
@@ -191,7 +227,9 @@ export default function FormularioCambio({ onClose, onCreada }) {
                         <div style={{ fontWeight: 700, fontSize: 14 }}>{limpiarCliente(r.cliente) || r.cliente}</div>
                         <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
                           #{r.numero_pedido} · {formatearFechaHora(r.fecha)}
-                          {!r.vendido ? " · No está en «Vendido»" : ""}
+                          {" · "}
+                          {etiquetaEstadoOdoo(r.estado_odoo)}
+                          {!r.vendido ? " · No se puede cargar" : ""}
                         </div>
                       </div>
                       <div style={{ fontWeight: 700 }}>{pesos(r.monto)}</div>
@@ -223,11 +261,11 @@ export default function FormularioCambio({ onClose, onCreada }) {
               <CampoObservaciones
                 valor={observaciones}
                 onCambio={setObservaciones}
-                placeholder="Ej: falla de fábrica, cambio por la misma medida..."
+                placeholder={t.obsEjemplo}
               />
 
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Mercadería que se cambia * (tildá y poné la cantidad)</label>
+                <label className="form-label">{t.etiquetaLista}</label>
                 <input
                   className="input"
                   placeholder="Buscar producto o código"
@@ -242,7 +280,7 @@ export default function FormularioCambio({ onClose, onCreada }) {
                         <th style={{ width: 30 }} />
                         <th>Artículo</th>
                         <th className="n">Vendido</th>
-                        <th className="n">Cambia</th>
+                        <th className="n">{t.columna}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -251,7 +289,7 @@ export default function FormularioCambio({ onClose, onCreada }) {
                         return (
                           <tr key={l.linea_odoo_id} className={elegida ? "elegida" : ""}>
                             <td>
-                              <input type="checkbox" checked={elegida} onChange={() => alternar(l)} aria-label={`Devuelve ${l.producto}`} />
+                              <input type="checkbox" checked={elegida} onChange={() => alternar(l)} aria-label={`${t.ariaCantidad} ${l.producto}`} />
                             </td>
                             <td style={{ cursor: "pointer" }} onClick={() => alternar(l)}>
                               {l.producto}
@@ -267,7 +305,7 @@ export default function FormularioCambio({ onClose, onCreada }) {
                                   onChange={(e) =>
                                     setElegidas((p) => ({ ...p, [l.linea_odoo_id]: e.target.value.replace(/[^\d.,]/g, "") }))
                                   }
-                                  aria-label={`Cantidad que devuelve de ${l.producto}`}
+                                  aria-label={`${t.ariaCantidad} ${l.producto}`}
                                 />
                               )}
                             </td>
@@ -292,14 +330,14 @@ export default function FormularioCambio({ onClose, onCreada }) {
 
         <div className="modal-footer" style={{ justifyContent: "space-between", alignItems: "center" }}>
           <span style={{ fontSize: 12.5, color: vuelveMal ? "var(--danger)" : "var(--text-secondary)" }}>
-            {vuelveMal ? "Revisá las cantidades en rojo" : pedido ? `${vuelve.length} ${vuelve.length === 1 ? "artículo" : "artículos"} para cambiar` : ""}
+            {vuelveMal ? "Revisá las cantidades en rojo" : pedido ? `${vuelve.length} ${vuelve.length === 1 ? "artículo" : "artículos"} ${t.contador}` : ""}
           </span>
           <div style={{ display: "flex", gap: 10 }}>
             <button className="btn btn-ghost" onClick={cerrar}>
               Cancelar
             </button>
             <button className="btn btn-primary" onClick={guardar} disabled={guardando || !puedeGuardar}>
-              {guardando ? <span className="spinner" /> : null} Guardar cambio
+              {guardando ? <span className="spinner" /> : null} {t.boton}
             </button>
           </div>
         </div>

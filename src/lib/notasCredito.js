@@ -20,6 +20,21 @@ export async function llamarDevolucionesOdoo(body) {
   return data;
 }
 
+// Nombres de los estados de Odoo, para mostrarlos en los resultados de la búsqueda
+export const ESTADOS_ODOO = {
+  draft: "Presupuesto",
+  sent: "Presupuesto enviado",
+  sale: "Pedido de venta",
+  sale_control: "Control de venta",
+  in_deposit: "En depósito",
+  sold: "Vendido",
+  done: "Bloqueado",
+  cancel: "Cancelado",
+};
+export const etiquetaEstadoOdoo = (estado) => ESTADOS_ODOO[estado] || estado || "sin estado";
+
+// Pedidos desde los que se puede cargar una devolución: «Vendido» y «Control de venta»
+// (a veces el pedido ya salió hace días y todavía no lo pasaron a «Vendido»).
 export const buscarPedidosVendidos = (texto) => llamarDevolucionesOdoo({ accion: "buscar", texto });
 // Pedidos en cualquier estado (no cancelados), para la devolución rechazada
 export const buscarPedidosTodos = (texto) => llamarDevolucionesOdoo({ accion: "buscar", texto, todos: true });
@@ -71,6 +86,50 @@ export async function crearNotaCredito({ pedido, items, observaciones }) {
   if (error) throw new Error(error.message);
   return data;
 }
+
+// Observaciones que escribe Caja sobre una nota de crédito (campo aparte del de quien la carga)
+export async function guardarObservacionesCaja(id, texto) {
+  const { error } = await supabase.rpc("guardar_observaciones_caja", { p_id: id, p_texto: texto || null });
+  if (error) throw new Error(error.message);
+}
+
+// ---------- Retorno de mercadería al stock de Odoo ----------
+// Mueve stock en Odoo. NO crea la nota de crédito contable: eso lo hace Caja a mano.
+// La función nunca lanza del lado del servidor: contesta { ok, ... } o { ok:false, error }.
+async function llamarRetornoStock(body) {
+  const { data, error } = await supabase.functions.invoke("retorno-stock-odoo", { body });
+  if (error) {
+    let mensaje = "No se pudo hablar con Odoo.";
+    if (error.context?.status === 404) {
+      mensaje = "La función «retorno-stock-odoo» todavía no está instalada en Supabase.";
+    }
+    try {
+      const cuerpo = await error.context.json();
+      if (typeof cuerpo?.error === "string") mensaje = cuerpo.error;
+    } catch {
+      /* se deja el mensaje general */
+    }
+    return { ok: false, error: mensaje };
+  }
+  if (!data) return { ok: false, error: "Odoo no contestó nada." };
+  return data;
+}
+
+// Solo lectura: qué se devolvería y qué problemas hay. No escribe en Odoo.
+export const revisarRetornoStock = (notaId) => llamarRetornoStock({ accion: "revisar", nota_id: notaId });
+
+// Escribe en Odoo: crea la devolución y la valida.
+export const devolverStockOdoo = (notaId) => llamarRetornoStock({ accion: "devolver", nota_id: notaId });
+
+// Marca el retorno como hecho SIN tocar Odoo: para las devoluciones que ya se
+// hicieron a mano. Reintentarlas en Odoo crearía una segunda devolución.
+export async function marcarRetornoManual(id, detalle) {
+  const { error } = await supabase.rpc("marcar_retorno_manual", { p_id: id, p_detalle: detalle || null });
+  if (error) throw new Error(error.message);
+}
+
+// Una nota cuenta como devuelta si tiene remito de Odoo o si se marcó a mano
+export const retornoHecho = (nota) => !!(nota?.retorno_picking_id || nota?.retorno_manual);
 
 export async function marcarNotaRealizada(id) {
   const { error } = await supabase.rpc("marcar_nota_credito_realizada", { p_id: id });
