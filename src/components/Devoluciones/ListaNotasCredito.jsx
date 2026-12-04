@@ -34,11 +34,12 @@ const FECHA = {
 const COLUMNAS = [
   { key: "nc", label: "NC", ancho: 6, clase: "nc-col-nc" },
   { key: "pedido", label: "Pedido", ancho: 11, clase: "nc-col-pedido" },
-  { key: "cliente", label: "Cliente", ancho: 23, clase: "" },
-  { key: "observaciones", label: "Observaciones", ancho: 19, clase: "nc-col-obs" },
+  { key: "cliente", label: "Cliente", ancho: 22, clase: "" },
+  { key: "observaciones", label: "Observaciones", ancho: 16, clase: "nc-col-obs" },
   { key: "fecha", label: "Fecha", ancho: 12, clase: "nc-col-fecha" },
   { key: "por", label: "Cargada por", ancho: 11, clase: "nc-col-por" },
   { key: "total", label: "Total", ancho: 10, derecha: true, clase: "" },
+  { key: "retorno", label: "Validado", ancho: 10, clase: "nc-col-retorno" },
   { key: "estado", label: "Estado", ancho: 10, clase: "nc-col-estado" },
 ];
 const TOTAL_ANCHO = COLUMNAS.reduce((a, c) => a + c.ancho, 0);
@@ -76,7 +77,7 @@ export const CSS_NC = `
   .mp-pagina { padding: 12px 12px 40px !important; }
   .mp-titulo { font-size: 20px !important; }
   .nc-buscar { flex: 1 1 100%; }
-  .nc-col-por, .nc-col-estado, .nc-col-fecha, .nc-col-nc, .nc-col-pedido, .nc-col-obs { display: none !important; }
+  .nc-col-por, .nc-col-estado, .nc-col-fecha, .nc-col-nc, .nc-col-pedido, .nc-col-obs, .nc-col-retorno { display: none !important; }
   .nc-tabla { table-layout: auto; }
   .nc-tabla col { width: auto !important; }
   .nc-tabla td.nc-cli { white-space: normal; word-break: break-word; }
@@ -106,6 +107,8 @@ function valor(col, n, pestana) {
       return (n.creado_por_nombre || "").toLowerCase();
     case "total":
       return Number(n.total);
+    case "retorno":
+      return retornoHecho(n) ? 1 : 0;
     default:
       return "";
   }
@@ -279,13 +282,13 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
                   <tr key={n.id} onClick={() => setAbierta(n)}>
                     <td className="nc-col-nc" style={{ fontWeight: 700, color: "var(--text-muted)" }}>
                       #{n.id}
-                      <IconoRetorno nota={n} />
                     </td>
                     <td className="nc-col-pedido" style={{ fontWeight: 600 }}>{n.numero_pedido}</td>
                     <td className="nc-cli" style={{ fontWeight: 600 }} title={n.cliente}>
                       {cliente}
                       <div className="nc-sub-movil">
                         #{n.numero_pedido} · NC #{n.id} · {formatearFechaHora(fecha)} · {n.items.length} {n.items.length === 1 ? "producto" : "productos"}
+                        <IconoRetorno nota={n} />
                         {n.observaciones ? <div className="nc-obs-movil">{n.observaciones}</div> : null}
                       </div>
                     </td>
@@ -296,6 +299,9 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
                     <td className="nc-col-por">{n.creado_por_nombre || "—"}</td>
                     <td className="nc-der" style={{ fontWeight: 700 }}>
                       {pesos(n.total)}
+                    </td>
+                    <td className="nc-col-retorno">
+                      <MarcaValidado nota={n} />
                     </td>
                     <td className="nc-col-estado">
                       <span className="badge" style={{ background: est.bg, color: est.color, fontSize: 11 }}>
@@ -361,18 +367,50 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
   );
 }
 
-// Marca si el stock de la nota ya volvió a Odoo. Sirve para trabajar la cola de
-// pendientes sin tener que abrir nota por nota.
+// Tilde de «Validado en Odoo» para la tabla: Caja ve de un vistazo si la
+// mercadería ya volvió al stock, sin abrir nota por nota.
+function MarcaValidado({ nota }) {
+  if (retornoHecho(nota)) {
+    return (
+      <span
+        className="badge"
+        title={
+          nota.retorno_picking_nombre || nota.retorno_picking_id
+            ? `Validado en Odoo · remito ${nota.retorno_picking_nombre || nota.retorno_picking_id}`
+            : "Validado en Odoo · la devolución se hizo a mano"
+        }
+        style={{ background: "var(--success-bg)", color: "var(--success)", fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}
+      >
+        <CheckCircle2 size={12} /> Validado
+      </span>
+    );
+  }
+  if (nota.estado === "anulada") return <span style={{ color: "var(--text-muted)" }}>—</span>;
+  return (
+    <span
+      title={
+        nota.retorno_error
+          ? `Todavía no se validó el retorno en Odoo. Último intento: ${nota.retorno_error}`
+          : "Todavía no se validó el retorno en Odoo"
+      }
+      style={{ color: nota.retorno_error ? "var(--danger)" : "var(--text-muted)", fontSize: 12 }}
+    >
+      Sin validar
+    </span>
+  );
+}
+
+// El mismo dato en una sola marca, para las tarjetas y el sub-renglón de celular
 function IconoRetorno({ nota }) {
   if (retornoHecho(nota)) {
     return (
       <span
         title={
           nota.retorno_picking_nombre || nota.retorno_picking_id
-            ? `Stock devuelto · remito ${nota.retorno_picking_nombre || nota.retorno_picking_id}`
-            : "Stock devuelto (se hizo a mano en Odoo)"
+            ? `Validado en Odoo · remito ${nota.retorno_picking_nombre || nota.retorno_picking_id}`
+            : "Validado en Odoo · la devolución se hizo a mano"
         }
-        aria-label="Stock devuelto"
+        aria-label="Validado en Odoo"
         style={{ color: "var(--success)", marginLeft: 5, verticalAlign: "-2px", display: "inline-flex" }}
       >
         <CheckCircle2 size={13} />
@@ -384,10 +422,10 @@ function IconoRetorno({ nota }) {
     <span
       title={
         nota.retorno_error
-          ? `El stock todavía no volvió a Odoo. Último intento: ${nota.retorno_error}`
-          : "El stock todavía no volvió a Odoo"
+          ? `Todavía no se validó el retorno en Odoo. Último intento: ${nota.retorno_error}`
+          : "Todavía no se validó el retorno en Odoo"
       }
-      aria-label="Stock sin devolver"
+      aria-label="Retorno sin validar en Odoo"
       style={{ color: nota.retorno_error ? "var(--danger)" : "var(--text-muted)", marginLeft: 5, verticalAlign: "-2px", display: "inline-flex" }}
     >
       <Undo2 size={13} />

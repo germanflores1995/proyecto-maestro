@@ -34,6 +34,27 @@ const ODOO_LOGIN = "expedicion";
 const ODOO_PASSWORD = Deno.env.get("ODOO_API_KEY");
 
 const ROLES_PERMITIDOS = ["admin", "encargado_expedicion"];
+
+// ---------------------------------------------------------------------------
+// La devolución automática en Odoo está DESACTIVADA.
+//
+// Por qué: el asistente de devolución de este Odoo (stock.return.picking) está
+// personalizado. Le mandamos la línea correcta —el movimiento y la cantidad que
+// corresponden— y su módulo igual responde «No se seleccionaron líneas para
+// devolver», un mensaje que no existe en el Odoo estándar. Valida algo que solo
+// conoce quien escribió ese módulo.
+//
+// Esto mueve stock: insistir a ciegas puede crear mercadería que no existe y eso
+// no se descubre hasta el recuento. Así que el retorno se hace a mano en Odoo y
+// después se registra en la app con «Ya se devolvió a mano», que deja el mismo
+// rastro y mantiene la garantía de que no se devuelve dos veces.
+//
+// Para reactivarla hace falta UN dato de quien mantiene el módulo de Odoo: qué
+// condición comprueba su create_returns (un campo propio en la línea, un estado,
+// un permiso). Con eso, poner esto en true y ajustar crearDevolucion es corto.
+// La acción "revisar" sigue funcionando: es de solo lectura y guía la carga manual.
+// ---------------------------------------------------------------------------
+const DEVOLUCION_AUTOMATICA = false;
 const TOLERANCIA = 0.0001;
 
 function responder(cuerpo: unknown, status = 200) {
@@ -58,6 +79,29 @@ async function odooCall(service: string, method: string, args: any[]) {
 }
 
 const NADA_QUE_RESERVAR = /nothing to check the availability for/i;
+
+// Odoo devuelve un id de varias formas: un número, un par [id, nombre] (many2one),
+// o una acción { res_id }. Antes esto se pasaba tal cual a la base y un par [id, nombre]
+// terminaba en una columna integer, que lo rechaza. Acá se reduce a un entero o a null.
+function idDeOdoo(valor: unknown, profundidad = 0): number | null {
+  if (profundidad > 4) return null;
+  if (typeof valor === "number") return Number.isInteger(valor) && valor > 0 ? valor : null;
+  if (typeof valor === "string") {
+    const n = Number(valor);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  if (Array.isArray(valor)) return idDeOdoo(valor[0], profundidad + 1);
+  if (valor && typeof valor === "object") {
+    const o = valor as Record<string, unknown>;
+    for (const clave of ["res_id", "id", "picking_id"]) {
+      if (clave in o) {
+        const r = idDeOdoo(o[clave], profundidad + 1);
+        if (r) return r;
+      }
+    }
+  }
+  return null;
+}
 
 function mensajeOdoo(r: any, accion = "leer el pedido"): string {
   const msg: string = r?.error?.data?.message || r?.error?.message || "Error de Odoo";
@@ -210,7 +254,7 @@ async function leerPedido(ex: Ejecutar, pedidoOdooId: number) {
   });
   if (rMov.error) return { error: mensajeOdoo(rMov, "leer los movimientos de stock") } as const;
 
-  const crudos = (rMov.result ?? []).filter((m: any) => m.sale_line_id?.[0]);
+  const crudos = (rMov.result ?? []).filter((m: any) => idDeOdoo(m.sale_line_id));
 
   // Lo que ya volvió por devoluciones anteriores. Odoo marca cada movimiento de
   // retorno con "origin_returned_move_id" apuntando al movimiento original, así que
@@ -225,7 +269,7 @@ async function leerPedido(ex: Ejecutar, pedidoOdooId: number) {
     // Si esta consulta falla no se sigue a ciegas: devolver de más es peor que no devolver.
     if (rRet.error) return { error: mensajeOdoo(rRet, "leer las devoluciones anteriores") } as const;
     for (const r of rRet.result ?? []) {
-      const origen = r.origin_returned_move_id?.[0];
+      const origen = idDeOdoo(r.origin_returned_move_id);
       if (!origen) continue;
       devueltoPorMov[origen] = (devueltoPorMov[origen] ?? 0) + Number(r.quantity_done ?? r.product_uom_qty ?? 0);
     }
@@ -237,11 +281,11 @@ async function leerPedido(ex: Ejecutar, pedidoOdooId: number) {
       const devuelto = Number(devueltoPorMov[m.id] ?? 0);
       return {
         id: m.id,
-        picking_id: m.picking_id?.[0],
-        sale_line_id: m.sale_line_id[0],
+        picking_id: idDeOdoo(m.picking_id),
+        sale_line_id: idDeOdoo(m.sale_line_id) as number,
         producto: m.product_id?.[1] ?? "Producto",
-        product_id: m.product_id?.[0],
-        uom_id: m.product_uom?.[0] ?? null,
+        product_id: idDeOdoo(m.product_id) as number,
+        uom_id: idDeOdoo(m.product_uom),
         entregado,
         devuelto,
         disponible: redondear(entregado - devuelto),
@@ -253,6 +297,33 @@ async function leerPedido(ex: Ejecutar, pedidoOdooId: number) {
   for (const p of pickings) nombres[p.id] = p.name;
 
   return { orden, pickings, salidasHechas, entradas, movimientos, nombres, error: null } as const;
+}
+
+// Lee la definición del asistente de devolución en este Odoo. Solo lectura.
+// Hace falta porque este Odoo está personalizado: su asistente puede pedir campos
+// que el Odoo estándar no tiene, y sin saber cuáles son no se puede completar bien.
+async function camposDelAsistente(ex: Ejecutar) {
+  const resumir = (campos: Record<string, any>) =>
+    Object.entries(campos)
+      .map(([nombre, d]) => ({
+        campo: nombre,
+        tipo: d?.type,
+        obligatorio: !!d?.required,
+        etiqueta: d?.string,
+        ...(d?.relation ? { relacion: d.relation } : {}),
+        ...(d?.selection ? { opciones: d.selection.map((o: any) => o?.[0]).slice(0, 12) } : {}),
+      }))
+      .filter((c) => !["create_uid", "write_uid", "create_date", "write_date", "display_name", "__last_update"].includes(c.campo));
+
+  const salida: Record<string, unknown> = {};
+  for (const modelo of ["stock.return.picking", "stock.return.picking.line"]) {
+    const r = await ex(modelo, "fields_get", [[], ["type", "string", "required", "relation", "selection"]]);
+    salida[modelo] = r.error ? { error: mensajeOdoo(r, `leer los campos de ${modelo}`) } : resumir(r.result ?? {});
+  }
+  // Los métodos del asistente: si tiene uno propio en lugar de create_returns, se ve acá
+  const rm = await ex("stock.return.picking", "fields_get", [["id"], ["type"]]);
+  salida._lectura_ok = !rm.error;
+  return salida;
 }
 
 // Crea en Odoo la devolución de UNA entrega, con las líneas y cantidades indicadas,
@@ -270,31 +341,15 @@ async function crearDevolucion(ex: Ejecutar, pickingOrigen: number, lineas: Repa
   if (rc.error) throw new Error(mensajeOdoo(rc, "abrir el asistente de devolución"));
   const wizard = rc.result as number;
 
-  // 2) Se le pide a Odoo que arme las líneas, en lugar de armarlas nosotros. Odoo sabe
-  //    qué movimientos se pueden devolver y cuánto queda después de los retornos
-  //    anteriores, y en este Odoo el asistente está personalizado: cualquier línea que
-  //    inventemos puede terminar descartada y la devolución queda vacía.
-  const rOn = await ex("stock.return.picking", "onchange", [
-    [wizard],
-    { picking_id: pickingOrigen },
-    ["picking_id"],
-    {
-      picking_id: "1",
-      product_return_moves: "1",
-      "product_return_moves.move_id": "1",
-      "product_return_moves.product_id": "1",
-      "product_return_moves.quantity": "1",
-      "product_return_moves.to_refund": "1",
-    },
-  ], { context: contexto });
-  // Si el onchange no está disponible no se corta: abajo se comprueba qué líneas quedaron.
-  if (!rOn.error) {
-    const puesto = rOn.result?.value?.product_return_moves;
-    if (Array.isArray(puesto) && puesto.length) {
-      const wr = await ex("stock.return.picking", "write", [[wizard], { product_return_moves: puesto }], { context: contexto });
-      if (wr.error) throw new Error(mensajeOdoo(wr, "preparar las líneas de la devolución"));
-    }
-  }
+  // 2) NO se usa el "onchange" de Odoo para armar las líneas. Su respuesta devuelve los
+  //    campos relacionales como pares [id, nombre], y escribir eso de vuelta hace que
+  //    Odoo intente meter el nombre en una columna integer de su propia base
+  //    ("invalid input syntax for type integer"). Nunca se le reenvía a Odoo algo leído
+  //    de un onchange: a un write van solo valores simples.
+  //
+  //    En cambio se mira qué líneas dejó Odoo al crear el asistente. Muchas versiones
+  //    las completan solas en default_get, y esas ya tienen descontados los retornos
+  //    anteriores.
 
   // 3) Qué líneas quedaron realmente en el asistente
   const rW = await ex("stock.return.picking", "read", [[wizard]], { fields: ["product_return_moves"] });
@@ -309,7 +364,7 @@ async function crearDevolucion(ex: Ejecutar, pickingOrigen: number, lineas: Repa
 
     let puestas = 0;
     for (const l of rL.result ?? []) {
-      const movimiento = l.move_id?.[0];
+      const movimiento = idDeOdoo(l.move_id);
       const pedida = porMovimiento.get(movimiento) ?? 0;
       // Nunca por encima de lo que Odoo dice que queda disponible en esa línea
       const tope = Number(l.quantity ?? 0);
@@ -325,14 +380,15 @@ async function crearDevolucion(ex: Ejecutar, pickingOrigen: number, lineas: Repa
     }
   } else {
     // Odoo no armó ninguna línea: se arman a mano con lo disponible que ya calculamos.
+    // Solo valores simples: enteros, números y booleanos. Nada de pares [id, nombre].
     const aCrear = lineas
-      .filter((l) => l.cantidad > TOLERANCIA)
+      .filter((l) => l.cantidad > TOLERANCIA && Number.isInteger(l.product_id) && Number.isInteger(l.move_id))
       .map((l) => [0, 0, {
         product_id: l.product_id,
-        quantity: l.cantidad,
+        quantity: Number(l.cantidad),
         move_id: l.move_id,
         to_refund: true,
-        ...(l.uom_id ? { uom_id: l.uom_id } : {}),
+        ...(Number.isInteger(l.uom_id) ? { uom_id: l.uom_id } : {}),
       }]);
     if (!aCrear.length) {
       throw new Error("No quedó ningún artículo con cantidad por devolver en esta entrega.");
@@ -348,15 +404,29 @@ async function crearDevolucion(ex: Ejecutar, pickingOrigen: number, lineas: Repa
 
   // 4) Confirmar. Si Odoo igual dice que no hay líneas, se devuelve su mensaje tal cual:
   //    no se fuerza nada, porque forzar una devolución mete stock que no existe.
-  const rr = await ex("stock.return.picking", "create_returns", [[wizard]], { context: contexto });
-  if (rr.error) throw new Error(mensajeOdoo(rr, "confirmar la devolución"));
-
-  const res = rr.result;
-  const nuevoId = typeof res === "number" ? res : res?.res_id;
-  if (!nuevoId) {
-    throw new Error("Odoo creó la devolución pero no devolvió el remito. Revisalo a mano en Odoo antes de reintentar.");
+  // Qué quedó realmente en el asistente justo antes de confirmar. Si Odoo rechaza,
+  // esto va en el mensaje: sin saber qué se le mandó, el error no se puede diagnosticar.
+  let comoQuedo = "";
+  const rFin = await ex("stock.return.picking.line", "search_read", [[["wizard_id", "=", wizard]]], {
+    fields: ["move_id", "product_id", "quantity", "to_refund"],
+  });
+  if (!rFin.error) {
+    const l = (rFin.result ?? []).map(
+      (x: any) => `mov ${idDeOdoo(x.move_id)}=${x.quantity}${x.to_refund === false ? " (sin reembolso)" : ""}`,
+    );
+    comoQuedo = ` · Se le mandaron ${l.length} línea(s): ${l.join(", ") || "ninguna"}`;
   }
-  return nuevoId as number;
+
+  const rr = await ex("stock.return.picking", "create_returns", [[wizard]], { context: contexto });
+  if (rr.error) throw new Error(mensajeOdoo(rr, "confirmar la devolución") + comoQuedo);
+
+  const nuevoId = idDeOdoo(rr.result);
+  if (!nuevoId) {
+    throw new Error(
+      `Odoo confirmó la devolución pero no devolvió un número de remito que se pueda leer (${JSON.stringify(rr.result)?.slice(0, 200)}). Es probable que la devolución EXISTA en Odoo: revisala a mano antes de reintentar.`,
+    );
+  }
+  return nuevoId;
 }
 
 // Reserva y valida el remito de devolución recién creado (los botones
@@ -502,15 +572,28 @@ serve(async (req) => {
     };
 
     if (accion === "revisar") {
+      // Solo lectura: además del plan, la definición del asistente de devolución de
+      // este Odoo, para poder ver qué campos pide cuando algo no entra.
+      const campos = await camposDelAsistente(ex);
       return responder({
         ok: true,
         simulado: true,
         puede_devolver: aDevolver.length > 0,
         ...resumen,
+        diagnostico: campos,
       });
     }
 
     // ---- 5) Devolver de verdad ----
+    if (!DEVOLUCION_AUTOMATICA) {
+      return responder({
+        ok: false,
+        desactivado: true,
+        error:
+          "La devolución automática está desactivada: el asistente de devolución de Odoo está personalizado y rechaza las líneas. Hacé la devolución a mano en Odoo y después marcá «Ya se devolvió a mano» en esta nota.",
+        ...resumen,
+      });
+    }
     if (!aDevolver.length) {
       const detalle = problemas.map((p) => `${p.producto}: ${p.problema}`).join(" · ");
       await cliente.rpc("registrar_error_retorno_stock", {
@@ -547,8 +630,10 @@ serve(async (req) => {
       // Desde acá el remito EXISTE en Odoo. Si la validación falla, no se reintenta:
       // se guarda el remito igual y se avisa, para no crear una segunda devolución.
       let nombre = String(nuevoId);
-      const rN = await ex("stock.picking", "read", [[nuevoId]], { fields: ["name"] });
-      if (!rN.error && rN.result?.[0]?.name) nombre = rN.result[0].name;
+      const rN = await ex("stock.picking", "read", [[nuevoId]], { fields: ["name", "display_name"] });
+      const leido = rN.error ? null : rN.result?.[0];
+      if (leido?.name) nombre = String(leido.name);
+      else if (leido?.display_name) nombre = String(leido.display_name);
       creados.push({ id: nuevoId, nombre });
 
       try {
@@ -560,16 +645,31 @@ serve(async (req) => {
     }
 
     // ---- 6) Queda registrado, pase lo que pase con la validación ----
-    const principal = creados[0];
+    // Último control antes de escribir: a la base va un entero y nada más.
+    const principal = idDeOdoo(creados[0]?.id);
+    if (!principal) {
+      throw new Error(
+        `La devolución se creó en Odoo pero su número de remito no es un entero (${JSON.stringify(creados[0])?.slice(0, 200)}). NO reintentes: revisá el pedido en Odoo y, si la devolución está hecha, usá «Ya se devolvió a mano».`,
+      );
+    }
     const { error: errReg } = await cliente.rpc("registrar_retorno_stock", {
       p_id: notaId,
-      p_picking_id: principal.id,
-      p_picking_nombre: creados.map((c) => c.nombre).join(", "),
+      p_picking_id: principal,
+      p_picking_nombre: creados.map((c) => c.nombre).join(", ").slice(0, 200),
     });
     tomada = false;
 
     if (errReg) {
       // Caso raro y el único peligroso: Odoo tiene la devolución y la app no la pudo anotar.
+      // Queda escrito en la nota para que no se pierda al cerrar la pantalla.
+      try {
+        await cliente.rpc("registrar_error_retorno_stock", {
+          p_id: notaId,
+          p_error: `OJO: la devolución ${creados.map((c) => c.nombre).join(", ")} EXISTE en Odoo pero no se pudo anotar acá (${errReg.message}). No reintentes: verificá en Odoo y usá «Ya se devolvió a mano».`,
+        });
+      } catch {
+        /* si tampoco se puede anotar el error, al menos se devuelve en la respuesta */
+      }
       return responder({
         ok: false,
         error: `La devolución se creó en Odoo (${creados.map((c) => c.nombre).join(", ")}) pero no se pudo anotar en la nota: ${errReg.message}. NO vuelvas a apretar el botón: anotalo a mano y avisá al administrador.`,
