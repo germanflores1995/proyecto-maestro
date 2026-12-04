@@ -84,3 +84,12 @@ export function esHoy(dateStr) {
   if (!dateStr) return false
   return new Date(dateStr).toDateString() === new Date().toDateString()
 }
+
+// ¿Cae en el mes en curso? Misma base que esHoy (el calendario del navegador),
+// para que el total del día sea siempre una parte del total del mes en pantalla.
+export function esDeEsteMes(dateStr) {
+  if (!dateStr) return false
+  const d = new Date(dateStr)
+  const hoy = new Date()
+  return d.getFullYear() === hoy.getFullYear() && d.getMonth() === hoy.getMonth()
+}

@@ -2,6 +2,9 @@ import { useState, useEffect } from "react";
 import { X, Clock, PackageCheck, XCircle, Undo2 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
+import { useCuentasPendientes } from "../../hooks/useCuentasPendientes";
+import { LISTAS, cuentaDelPedido } from "../../lib/cuentasPendientes";
+import { AvisoCuenta } from "../shared/MarcaCuenta";
 import { ESTADOS } from "../../utils/constants";
 import { formatearFechaHora, formatearMonto, esHoy } from "../../utils/helpers";
 import { obtenerPedidoDeOdoo } from "../../lib/odoo";
@@ -55,6 +58,11 @@ export default function DetallePedido({
   // (también los que cargó otro), mientras el pedido no esté en manos de Expedición.
   // Cada cambio queda en el historial con el nombre de quien lo hizo.
   const ventasPuedeTocar = esVendedor;
+  // Cuenta pendiente del cliente. «Retiro bloqueado» impide marcar entregado;
+  // «Debe abonar» solo avisa. La base lo vuelve a comprobar igual.
+  const { indice: indiceCuentas } = useCuentasPendientes();
+  const cuentaCliente = cuentaDelPedido(pedido, indiceCuentas);
+  const retiroBloqueado = !!cuentaCliente && LISTAS[cuentaCliente.estado].bloquea;
   const puedeEditarEstado =
     puedeGestionarPedidos ||
     (ventasPuedeTocar && ESTADOS_VENTAS.includes(pedido.estado));
@@ -460,6 +468,8 @@ export default function DetallePedido({
           className="modal-body"
           style={{ maxHeight: "70vh", overflowY: "auto" }}
         >
+          <AvisoCuenta pedido={pedido} indice={indiceCuentas} />
+
           {/* Cliente ocupa todo el ancho arriba */}
           <div style={{ marginBottom: 14 }}>
             <Info label="Cliente" value={pedido.cliente_nombre || "—"} grande />
@@ -849,7 +859,25 @@ export default function DetallePedido({
           {/* Marcar como entregado — solo si no está finalizado (ni entregado ni cancelado) */}
           {puedeGestionarPedidos && !pedidoFinalizado && (
             <div style={{ marginBottom: 4 }}>
-              {!confirmEntrega ? (
+              {retiroBloqueado ? (
+                <div
+                  style={{
+                    padding: "12px 14px",
+                    borderRadius: 10,
+                    border: "1px solid var(--danger)",
+                    background: "var(--danger-bg)",
+                    color: "var(--danger)",
+                    fontSize: 13.5,
+                    fontWeight: 600,
+                    textAlign: "center",
+                  }}
+                >
+                  ⛔ No se puede entregar: el cliente tiene el retiro bloqueado por cuenta pendiente.
+                  <div style={{ fontWeight: 400, marginTop: 3 }}>
+                    Caja tiene que sacarlo de la lista cuando regularice.
+                  </div>
+                </div>
+              ) : !confirmEntrega ? (
                 <button
                   className="btn btn-success w-full"
                   style={{ padding: 12 }}

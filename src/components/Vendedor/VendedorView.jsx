@@ -64,9 +64,10 @@ const CSS = `
 `;
 
 export default function VendedorView({ busqueda }) {
-  const { perfil, esEncargadoVentas, esEncargadoExpedicion } = useAuth();
+  const { perfil, esEncargadoVentas, esExpedicion } = useAuth();
   // Encargados (de ventas o de expedición) y admin pueden ver los pedidos de todos
-  const puedeVerTodos = esEncargadoVentas || esEncargadoExpedicion;
+  // Expedición (y su encargado) ven los pedidos de todos los vendedores, no solo los suyos
+  const puedeVerTodos = esEncargadoVentas || esExpedicion;
   const [soloMios, setSoloMios] = useState(true);
   const [filtroVendedor, setFiltroVendedor] = useState("todos");
   const [grupo, setGrupo] = useState("todos");

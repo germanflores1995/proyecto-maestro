@@ -67,7 +67,8 @@ export default function Sidebar({ pagina, setPagina }) {
 
   // Menú principal
   const navItems = [];
-  if (esVendedor || esAdmin || esEncargadoExpedicion) {
+  // Expedición también entra acá: ve todos los pedidos cargados, igual que el encargado
+  if (esVendedor || esAdmin || esExpedicion) {
     navItems.push({ key: "vendedor", label: "Pedidos", icon: LayoutGrid, badge: porPagina.vendedor || 0 });
   }
   if (esExpedicion || esVendedor) {
@@ -82,8 +83,8 @@ export default function Sidebar({ pagina, setPagina }) {
     navItems.push({ key: "devoluciones", label: "Devoluciones", icon: Undo2, badge: 0 });
   }
 
-  // Solo Caja ve su pantalla en la barra principal; el admin la tiene en "Más"
-  if (esCaja && !esAdmin) {
+  // Caja y el administrador: notas de crédito y cuentas pendientes
+  if (esCaja) {
     navItems.push({ key: "caja", label: "Caja", icon: Wallet, badge: 0 });
   }
 

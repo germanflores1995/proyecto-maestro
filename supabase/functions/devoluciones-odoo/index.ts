@@ -32,6 +32,12 @@ const NOMBRE_ESTADOS = "«Vendido» o «Control de venta»";
 const DIAS_ATRAS = 365;
 const MAX_RESULTADOS = 10;
 const ROLES_PERMITIDOS = ["admin", "encargado_expedicion"];
+// Caja entra solo a la búsqueda de clientes, que es lo que necesita «Cuentas pendientes».
+// No ve pedidos ni líneas desde acá.
+const ROLES_POR_ACCION: Record<string, string[]> = {
+  clientes: [...ROLES_PERMITIDOS, "caja"],
+  cliente: [...ROLES_PERMITIDOS, "caja"],
+};
 
 function responder(cuerpo: unknown, status = 200) {
   return new Response(JSON.stringify(cuerpo), {
@@ -70,7 +76,9 @@ function datosCliente(p: any) {
     cliente_odoo_id: p.id,
     cliente: p.display_name || p.name || "",
     domicilio,
-    localidad,
+    localidad,          // "ciudad - provincia", como venía
+    ciudad: p.city || "",
+    provincia,
   };
 }
 const CAMPOS_CLIENTE = ["name", "display_name", "street", "street2", "city", "state_id"];
@@ -96,7 +104,9 @@ serve(async (req) => {
       .select("rol, activo")
       .eq("id", u.user.id)
       .single();
-    if (!perfil || !perfil.activo || !ROLES_PERMITIDOS.includes(perfil.rol)) {
+    const accionPedida = String((await req.clone().json().catch(() => ({})))?.accion ?? "");
+    const rolesDeLaAccion = ROLES_POR_ACCION[accionPedida] ?? ROLES_PERMITIDOS;
+    if (!perfil || !perfil.activo || !rolesDeLaAccion.includes(perfil.rol)) {
       return responder({ error: "Esta sección es solo para administración y encargado de expedición." }, 403);
     }
 

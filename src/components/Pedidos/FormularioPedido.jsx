@@ -5,6 +5,8 @@ import { useAuth } from "../../contexts/AuthContext";
 import { ESTADOS, ESTADOS_VENDEDOR } from "../../utils/constants";
 import { buscarPedidosOdoo } from "../../lib/odoo";
 import { horariosDisponibles, diaDeRetiro } from "../../utils/horarios";
+import { useCuentasPendientes } from "../../hooks/useCuentasPendientes";
+import { LISTAS, cuentaDelCliente } from "../../lib/cuentasPendientes";
 
 const TZ = "America/Argentina/Buenos_Aires";
 const MAX_GRUPO = 10; // máximo de pedidos que se cargan juntos
@@ -101,8 +103,10 @@ function fechaCorta(fecha) {
 
 export default function FormularioPedido({ onClose, onSuccess }) {
   const { perfil, puedeGestionarPedidos, esAdmin } = useAuth();
+  const { indice: indiceCuentas } = useCuentasPendientes();
 
   // Carga como excepción (solo administrador): pedidos ya vendidos que entran directo como entregados
+  const [preguntaCuenta, setPreguntaCuenta] = useState(false);
   const [excepcion, setExcepcion] = useState(false);
   const [fechaEntrega, setFechaEntrega] = useState(hoyArgentina);
   const [motivoExcepcion, setMotivoExcepcion] = useState("");
@@ -249,6 +253,9 @@ export default function FormularioPedido({ onClose, onSuccess }) {
       .insert({
         numero_pedido: r.numero_pedido,
         cliente_nombre: r.cliente,
+        // Id del cliente en Odoo: con esto Expedición reconoce al cliente en
+        // «Cuentas pendientes» aunque el nombre esté escrito distinto
+        cliente_odoo_id: r.cliente_odoo_id ?? null,
         vendedor_id: perfil.id,
         estado,
         pago,
@@ -366,8 +373,15 @@ export default function FormularioPedido({ onClose, onSuccess }) {
     );
   };
 
-  const handleSubmit = async () => {
-    if (!validarExcepcion()) return;
+  // Clientes con cuenta pendiente entre los pedidos elegidos. Se avisa UNA vez,
+  // antes de cargar: después el pedido ya está en la cola de Expedición.
+  const pedidosAcargar = elegidos.length > 1 ? elegidos : seleccionado ? [seleccionado] : [];
+  const conCuenta = pedidosAcargar
+    .map((r) => ({ pedido: r, cuenta: cuentaDelCliente(r, indiceCuentas) }))
+    .filter((x) => x.cuenta);
+
+  // El guardado de verdad, sin la pregunta de cuenta pendiente delante
+  const ejecutarGuardado = async () => {
     if (elegidos.length > 1) {
       await guardarGrupo();
       return;
@@ -388,6 +402,16 @@ export default function FormularioPedido({ onClose, onSuccess }) {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSubmit = async () => {
+    if (!validarExcepcion()) return;
+    // Cliente con cuenta pendiente: se pregunta una vez, antes de cargar
+    if (conCuenta.length) {
+      setPreguntaCuenta(true);
+      return;
+    }
+    await ejecutarGuardado();
   };
 
 
@@ -1118,6 +1142,52 @@ export default function FormularioPedido({ onClose, onSuccess }) {
       </div>
     </div>
     {popup}
+
+    {/* Cliente con cuenta pendiente: se pregunta antes de mandar el pedido a armar */}
+    {preguntaCuenta && (
+      <div
+        onClick={(e) => e.target === e.currentTarget && setPreguntaCuenta(false)}
+        style={{ position: "fixed", inset: 0, zIndex: 1300, background: "rgba(0,0,0,0.5)", display: "flex", alignItems: "center", justifyContent: "center", padding: 18 }}
+      >
+        <div style={{ background: "var(--surface)", borderRadius: 14, padding: "22px 24px", maxWidth: 540, width: "100%", boxShadow: "0 18px 50px rgba(0,0,0,0.3)" }}>
+          <h3 style={{ margin: 0, fontSize: 18, display: "flex", alignItems: "center", gap: 9, color: "var(--warning)" }}>
+            ⚠️ El cliente tiene la cuenta pendiente
+          </h3>
+          <div style={{ marginTop: 14 }}>
+            {conCuenta.map(({ pedido, cuenta }) => (
+              <div key={pedido.numero_pedido} style={{ marginBottom: 12, paddingLeft: 12, borderLeft: `4px solid ${LISTAS[cuenta.estado].color}` }}>
+                <div style={{ fontWeight: 700, fontSize: 14.5 }}>{limpiarCliente(pedido.cliente)}</div>
+                <div style={{ fontSize: 13, color: LISTAS[cuenta.estado].color, fontWeight: 600, marginTop: 2 }}>
+                  {LISTAS[cuenta.estado].icono} {LISTAS[cuenta.estado].label}
+                </div>
+                <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 2 }}>
+                  {LISTAS[cuenta.estado].descripcion}
+                </div>
+              </div>
+            ))}
+          </div>
+          <p style={{ fontSize: 13.5, color: "var(--text-secondary)", marginTop: 4 }}>
+            Podés cargar el pedido igual: Expedición lo va a ver marcado y sabrá que no debe despacharlo sin
+            consultar antes. ¿Lo cargás?
+          </p>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 18, flexWrap: "wrap" }}>
+            <button className="btn btn-ghost" onClick={() => setPreguntaCuenta(false)} disabled={loading}>
+              No, cancelar
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={async () => {
+                setPreguntaCuenta(false);
+                await ejecutarGuardado();
+              }}
+              disabled={loading}
+            >
+              Sí, cargar igual
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
     </>
   );
 }

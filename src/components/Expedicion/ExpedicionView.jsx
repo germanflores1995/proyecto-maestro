@@ -17,6 +17,7 @@ import {
   ordenarPorCliente,
   ordenarPorVendedor,
   esHoy,
+  esDeEsteMes,
   formatearMonto,
   formatearFechaCorta,
   formatearFechaHora,
@@ -24,6 +25,8 @@ import {
 import DetallePedido from "../Pedidos/DetallePedido";
 import ExportarEntregasModal from "./ExportarEntregasModal";
 import { useAuth } from "../../contexts/AuthContext";
+import { useCuentasPendientes } from "../../hooks/useCuentasPendientes";
+import MarcaCuenta from "../shared/MarcaCuenta";
 import { supabase } from "../../lib/supabase";
 import { etiquetaCategoria, ordenCategoria, esUbicacionEspecial } from "../../utils/bultos";
 import { ordenarConHorario, formatearHoraDesde, horaVigente } from "../../utils/horarios";
@@ -126,10 +129,16 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
   const [vista, setVista] = useState("lista");
   const [pedidoDetalle, setPedidoDetalle] = useState(null);
   const [mostrarExportar, setMostrarExportar] = useState(false);
-  const { puedeExportarExcel, perfil, esVendedor, esEncargadoVentas } =
+  const { puedeExportarExcel, perfil, esVendedor, esEncargadoVentas, esAdmin } =
     useAuth();
-  // Ventas (vendedores y encargado de ventas) no ve las entregas del día ni sus montos
+  // Clientes con cuenta pendiente, para marcar sus pedidos en la cola
+  const { indice: indiceCuentas } = useCuentasPendientes();
+  // Ventas no ve la lista de entregas del día, pero sí sus propios totales
   const ocultaEntregas = esVendedor;
+  // El administrador ve el monto del día de todos los pedidos entregados
+  const verMontoDelDia = esAdmin;
+  // Ventas ve su total del día y su acumulado del mes
+  const verTotalesVentas = esVendedor;
 
   const {
     pedidos,
@@ -264,11 +273,20 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
     (p) => p.estado === "entregado" && esHoy(p.entregado_at),
   );
   const cantEntregadosBusq = busqueda ? entregadosHoy.filter(coincideBusqueda).length : entregadosHoy.length;
-  const montoTotalHoy = entregadosHoy.reduce(
-    (acc, p) => acc + (p.monto || 0),
-    0,
-  );
 
+  // Montos. El de cada pedido se trae de Odoo al marcarlo entregado: acá solo se suma.
+  const sumarMontos = (lista) => lista.reduce((acc, p) => acc + (Number(p.monto) || 0), 0);
+
+  // El del administrador: todos los pedidos entregados del día, de todos los vendedores.
+  const montoDelDiaTodos = sumarMontos(entregadosHoy);
+
+  // Los de Ventas: SIEMPRE los propios, sean vendedor o encargado de ventas. El encargado
+  // ve la cola de todos (soloPropios es false para él), pero su total es su número personal,
+  // así que no se calcula sobre la lista que ve en pantalla sino sobre lo que entregó él.
+  const esMio = (p) => p.vendedor_id === perfil?.id;
+  const misEntregados = pedidos.filter((p) => p.estado === "entregado" && esMio(p));
+  const miTotalDelDia = sumarMontos(misEntregados.filter((p) => esHoy(p.entregado_at)));
+  const miTotalDelMes = sumarMontos(misEntregados.filter((p) => esDeEsteMes(p.entregado_at)));
   // Tocar "Entregados hoy": va a la lista de entregas del día, sin filtros que la recorten
   const verEntregadosHoy = () => {
     setTab("entregados");
@@ -308,13 +326,19 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
         <div className="exp-derecha">
           <div className="exp-kpis">
             {!ocultaEntregas && (
+              <KpiCard
+                label="Entregados hoy"
+                value={entregadosHoy.length}
+                onClick={verEntregadosHoy}
+              />
+            )}
+            {verMontoDelDia && (
+              <KpiCard label="Monto total" value={formatearMonto(montoDelDiaTodos)} />
+            )}
+            {verTotalesVentas && (
               <>
-                <KpiCard
-                  label="Entregados hoy"
-                  value={entregadosHoy.length}
-                  onClick={verEntregadosHoy}
-                />
-                <KpiCard label="Monto total" value={formatearMonto(montoTotalHoy)} />
+                <KpiCard label="Total diario" value={formatearMonto(miTotalDelDia)} />
+                <KpiCard label="Total mensual" value={formatearMonto(miTotalDelMes)} />
               </>
             )}
           </div>
@@ -475,6 +499,7 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
           usuariosMap={usuariosMap}
           miId={esVendedor ? perfil?.id : null}
           onSelect={setPedidoDetalle}
+          indiceCuentas={indiceCuentas}
         />
       ) : (
         <div className="exp-tarjetas">
@@ -486,6 +511,7 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
               vendedor={usuariosMap[p.vendedor_id]}
               bultos={bultosPorPedido[p.id]}
               onClick={() => setPedidoDetalle(p)}
+              indiceCuentas={indiceCuentas}
             />
           ))}
         </div>
@@ -562,7 +588,7 @@ function leerAnchos() {
   return ANCHOS_DEF;
 }
 
-function TablaPedidos({ pedidos, clientesMap, usuariosMap, miId, onSelect }) {
+function TablaPedidos({ pedidos, clientesMap, usuariosMap, miId, onSelect, indiceCuentas }) {
   const [anchos, setAnchos] = useState(leerAnchos);
   const anchosRef = useRef(anchos);
   anchosRef.current = anchos;
@@ -739,6 +765,7 @@ function TablaPedidos({ pedidos, clientesMap, usuariosMap, miId, onSelect }) {
                 <div className="exp-col exp-c-cliente" style={{ ...w("cliente"), minWidth: 0 }}>
                   <div className="exp-nombre" title={p.cliente_nombre || ""}>
                     {limpiarCliente(p.cliente_nombre) || "—"}
+                    <MarcaCuenta pedido={p} indice={indiceCuentas} />
                   </div>
                   <div className="exp-sub">{vendedor?.nombre || "—"}</div>
                 </div>
@@ -836,7 +863,7 @@ function resumenBultos(bultos) {
     .join(" · ");
 }
 
-function TarjetaCompacta({ pedido, cliente, vendedor, bultos, onClick }) {
+function TarjetaCompacta({ pedido, cliente, vendedor, bultos, onClick, indiceCuentas }) {
   const estado = ESTADOS[pedido.estado];
   const esListo = pedido.estado === "listo_para_entregar";
   const textoBultos = resumenBultos(bultos);
@@ -883,6 +910,7 @@ function TarjetaCompacta({ pedido, cliente, vendedor, bultos, onClick }) {
         style={{ fontWeight: 700, fontSize: 14.5, marginBottom: 3 }}
       >
         {limpiarCliente(pedido.cliente_nombre) || "—"}
+        <MarcaCuenta pedido={pedido} indice={indiceCuentas} />
       </div>
       <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
         {vendedor?.nombre || "—"}

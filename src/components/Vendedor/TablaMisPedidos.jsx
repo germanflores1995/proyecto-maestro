@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from "react";
 import { ArrowUp, ArrowDown } from "lucide-react";
 import { ESTADOS } from "../../utils/constants";
 import { formatearMonto, formatearFechaHora } from "../../utils/helpers";
+import MarcaCuenta from "../shared/MarcaCuenta";
+import { useCuentasPendientes } from "../../hooks/useCuentasPendientes";
 import { limpiarCliente } from "../../utils/ordenar";
 
 // Columnas con ancho proporcional. La tabla ocupa todo el ancho sin scroll horizontal.
@@ -106,6 +108,7 @@ function ordenPorDefecto(lista, pestana) {
 // (orden) sigue mandando sobre todo cuando está activo.
 export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar, onSelect, respetarOrden = false }) {
   const [pestana, setPestana] = useState("para_armar");
+  const { indice: indiceCuentas } = useCuentasPendientes();
   const [anchos, setAnchos] = useState(leerAnchos);
   const anchosRef = useRef(anchos);
   anchosRef.current = anchos;
@@ -276,7 +279,7 @@ export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar
           </thead>
           <tbody>
             {filas.map((p) => (
-              <Fila key={p.id} pedido={p} usuariosMap={usuariosMap} onSelect={onSelect} />
+              <Fila key={p.id} pedido={p} usuariosMap={usuariosMap} onSelect={onSelect} indiceCuentas={indiceCuentas} />
             ))}
           </tbody>
         </table>
@@ -300,7 +303,7 @@ const celda = {
   whiteSpace: "nowrap",
 };
 
-function Fila({ pedido: p, usuariosMap, onSelect }) {
+function Fila({ pedido: p, usuariosMap, onSelect, indiceCuentas }) {
   const estado = ESTADOS[p.estado];
   const vendedor = usuariosMap[p.vendedor_id]?.nombre || "—";
   const cliente = limpiarCliente(p.cliente_nombre) || "—";
@@ -309,6 +312,7 @@ function Fila({ pedido: p, usuariosMap, onSelect }) {
       <td style={{ ...celda, fontWeight: 700, color: "var(--text-muted)" }}>#{p.numero_pedido}</td>
       <td style={{ ...celda, fontWeight: 600 }} title={cliente}>
         {cliente}
+        <MarcaCuenta pedido={p} indice={indiceCuentas} />
         {p.observaciones && <div className="mp-sub-com" title={p.observaciones}>💬 {p.observaciones}</div>}
       </td>
       <td className="mp-col-vend" style={celda} title={vendedor}>{vendedor}</td>

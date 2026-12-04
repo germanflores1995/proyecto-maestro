@@ -370,6 +370,12 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
                       <div key={k} style={{ fontSize: 12.5, padding: "5px 0", borderBottom: "1px solid var(--border)" }}>
                         <span style={{ fontWeight: 600 }}>{cantidadTexto(l.se_devuelve || 0)}</span> de {cantidadTexto(l.pedida)} · {l.producto}
                         {l.codigo ? <span style={{ color: "var(--text-muted)" }}> ({l.codigo})</span> : null}
+                        {l.ya_devuelto > 0 && (
+                          <div style={{ color: "var(--warning)", marginTop: 2 }}>
+                            Ya se devolvieron {cantidadTexto(l.ya_devuelto)} de este artículo en Odoo · quedan{" "}
+                            {cantidadTexto(l.disponible || 0)}
+                          </div>
+                        )}
                         {l.problema ? (
                           <div style={{ color: "var(--danger)", marginTop: 2 }}>{l.problema}</div>
                         ) : l.entregas?.length ? (

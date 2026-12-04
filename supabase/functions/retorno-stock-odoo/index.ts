@@ -72,7 +72,13 @@ type Ejecutar = (modelo: string, metodo: string, args: any[], kwargs?: Record<st
 // ==== NUCLEO (lógica pura: no habla con Odoo ni con la base) ====
 
 type ItemNota = { linea_odoo_id: number; codigo: string | null; producto: string; cantidad: number };
-type MovHecho = { id: number; picking_id: number; sale_line_id: number; producto: string; cantidad: number; uom_id: number | null; product_id: number };
+type MovHecho = {
+  id: number; picking_id: number; sale_line_id: number; producto: string;
+  entregado: number;   // lo que salió en esta entrega
+  devuelto: number;    // lo que ya volvió por devoluciones anteriores
+  disponible: number;  // entregado - devuelto: lo único que se puede devolver ahora
+  uom_id: number | null; product_id: number;
+};
 type Reparto = { move_id: number; picking_id: number; product_id: number; uom_id: number | null; cantidad: number };
 type PlanLinea = {
   linea_odoo_id: number;
@@ -111,14 +117,17 @@ function armarPlan(items: ItemNota[], movimientos: MovHecho[]): PlanLinea[] {
     };
 
     if (!disponibles.length) {
-      return { ...base, problema: "En Odoo no hay ninguna entrega hecha de este artículo en este pedido." };
+      return {
+        ...base,
+        problema: "En Odoo no queda nada por devolver de este artículo: o no se entregó en este pedido, o ya se devolvió todo.",
+      };
     }
 
     let falta = pedida;
     const reparto: Reparto[] = [];
     for (const m_de of disponibles) {
       if (falta <= TOLERANCIA) break;
-      const toma = Math.min(falta, m_de.cantidad);
+      const toma = Math.min(falta, m_de.disponible);
       if (toma <= TOLERANCIA) continue;
       reparto.push({
         move_id: m_de.id,
@@ -132,12 +141,15 @@ function armarPlan(items: ItemNota[], movimientos: MovHecho[]): PlanLinea[] {
 
     const cubierta = redondear(reparto.reduce((a, r) => a + r.cantidad, 0));
     if (falta > TOLERANCIA) {
-      const entregado = redondear(disponibles.reduce((a, m_de) => a + m_de.cantidad, 0));
+      const libre = redondear(disponibles.reduce((a, m_de) => a + m_de.disponible, 0));
+      const yaVolvio = redondear(disponibles.reduce((a, m_de) => a + m_de.devuelto, 0));
       return {
         ...base,
         cubierta,
         reparto: [],
-        problema: `La nota devuelve ${pedida} y en Odoo solo figuran ${entregado} entregados. No se devuelve nada de este artículo.`,
+        problema: yaVolvio > TOLERANCIA
+          ? `La nota devuelve ${pedida} y en Odoo solo quedan ${libre} por devolver (ya se devolvieron ${yaVolvio} antes). No se devuelve nada de este artículo.`
+          : `La nota devuelve ${pedida} y en Odoo solo figuran ${libre} entregados. No se devuelve nada de este artículo.`,
       };
     }
     return { ...base, cubierta, reparto };
@@ -198,19 +210,44 @@ async function leerPedido(ex: Ejecutar, pedidoOdooId: number) {
   });
   if (rMov.error) return { error: mensajeOdoo(rMov, "leer los movimientos de stock") } as const;
 
-  const movimientos: MovHecho[] = (rMov.result ?? [])
-    .filter((m: any) => m.sale_line_id?.[0])
-    .map((m: any) => ({
-      id: m.id,
-      picking_id: m.picking_id?.[0],
-      sale_line_id: m.sale_line_id[0],
-      producto: m.product_id?.[1] ?? "Producto",
-      product_id: m.product_id?.[0],
-      uom_id: m.product_uom?.[0] ?? null,
-      // Lo que realmente se movió. Si el campo no viene, se usa la cantidad pedida.
-      cantidad: Number(m.quantity_done ?? m.product_uom_qty ?? 0),
-    }))
-    .filter((m: MovHecho) => m.cantidad > TOLERANCIA && m.picking_id && m.product_id);
+  const crudos = (rMov.result ?? []).filter((m: any) => m.sale_line_id?.[0]);
+
+  // Lo que ya volvió por devoluciones anteriores. Odoo marca cada movimiento de
+  // retorno con "origin_returned_move_id" apuntando al movimiento original, así que
+  // acá se pregunta exactamente lo mismo que mira Odoo cuando arma su asistente.
+  // Sin esto se intenta devolver más de lo disponible y la devolución queda sin líneas.
+  const devueltoPorMov: Record<number, number> = {};
+  if (crudos.length) {
+    const rRet = await ex("stock.move", "search_read", [[
+      ["origin_returned_move_id", "in", crudos.map((m: any) => m.id)],
+      ["state", "=", "done"],
+    ]], { fields: ["origin_returned_move_id", "product_uom_qty", "quantity_done"] });
+    // Si esta consulta falla no se sigue a ciegas: devolver de más es peor que no devolver.
+    if (rRet.error) return { error: mensajeOdoo(rRet, "leer las devoluciones anteriores") } as const;
+    for (const r of rRet.result ?? []) {
+      const origen = r.origin_returned_move_id?.[0];
+      if (!origen) continue;
+      devueltoPorMov[origen] = (devueltoPorMov[origen] ?? 0) + Number(r.quantity_done ?? r.product_uom_qty ?? 0);
+    }
+  }
+
+  const movimientos: MovHecho[] = crudos
+    .map((m: any) => {
+      const entregado = Number(m.quantity_done ?? m.product_uom_qty ?? 0);
+      const devuelto = Number(devueltoPorMov[m.id] ?? 0);
+      return {
+        id: m.id,
+        picking_id: m.picking_id?.[0],
+        sale_line_id: m.sale_line_id[0],
+        producto: m.product_id?.[1] ?? "Producto",
+        product_id: m.product_id?.[0],
+        uom_id: m.product_uom?.[0] ?? null,
+        entregado,
+        devuelto,
+        disponible: redondear(entregado - devuelto),
+      };
+    })
+    .filter((m: MovHecho) => m.disponible > TOLERANCIA && m.picking_id && m.product_id);
 
   const nombres: Record<number, string> = {};
   for (const p of pickings) nombres[p.id] = p.name;
@@ -226,36 +263,92 @@ async function crearDevolucion(ex: Ejecutar, pickingOrigen: number, lineas: Repa
     active_ids: [pickingOrigen],
     active_model: "stock.picking",
   };
+  const porMovimiento = new Map(lineas.map((l) => [l.move_id, l.cantidad]));
 
-  // Por RPC el onchange del asistente no se dispara, así que las líneas van explícitas.
-  const valores: Record<string, unknown> = {
-    picking_id: pickingOrigen,
-    product_return_moves: lineas.map((l) => [
-      0,
-      0,
-      {
+  // 1) El asistente, con la entrega de origen y nada más.
+  const rc = await ex("stock.return.picking", "create", [{ picking_id: pickingOrigen }], { context: contexto });
+  if (rc.error) throw new Error(mensajeOdoo(rc, "abrir el asistente de devolución"));
+  const wizard = rc.result as number;
+
+  // 2) Se le pide a Odoo que arme las líneas, en lugar de armarlas nosotros. Odoo sabe
+  //    qué movimientos se pueden devolver y cuánto queda después de los retornos
+  //    anteriores, y en este Odoo el asistente está personalizado: cualquier línea que
+  //    inventemos puede terminar descartada y la devolución queda vacía.
+  const rOn = await ex("stock.return.picking", "onchange", [
+    [wizard],
+    { picking_id: pickingOrigen },
+    ["picking_id"],
+    {
+      picking_id: "1",
+      product_return_moves: "1",
+      "product_return_moves.move_id": "1",
+      "product_return_moves.product_id": "1",
+      "product_return_moves.quantity": "1",
+      "product_return_moves.to_refund": "1",
+    },
+  ], { context: contexto });
+  // Si el onchange no está disponible no se corta: abajo se comprueba qué líneas quedaron.
+  if (!rOn.error) {
+    const puesto = rOn.result?.value?.product_return_moves;
+    if (Array.isArray(puesto) && puesto.length) {
+      const wr = await ex("stock.return.picking", "write", [[wizard], { product_return_moves: puesto }], { context: contexto });
+      if (wr.error) throw new Error(mensajeOdoo(wr, "preparar las líneas de la devolución"));
+    }
+  }
+
+  // 3) Qué líneas quedaron realmente en el asistente
+  const rW = await ex("stock.return.picking", "read", [[wizard]], { fields: ["product_return_moves"] });
+  if (rW.error) throw new Error(mensajeOdoo(rW, "leer las líneas de la devolución"));
+  const idsLinea: number[] = rW.result?.[0]?.product_return_moves ?? [];
+
+  if (idsLinea.length) {
+    // Odoo armó las líneas: solo ponemos las cantidades. Lo que no está en la nota
+    // va en cero, que es como Odoo entiende «esto no se devuelve».
+    const rL = await ex("stock.return.picking.line", "read", [idsLinea], { fields: ["move_id", "quantity"] });
+    if (rL.error) throw new Error(mensajeOdoo(rL, "leer las líneas de la devolución"));
+
+    let puestas = 0;
+    for (const l of rL.result ?? []) {
+      const movimiento = l.move_id?.[0];
+      const pedida = porMovimiento.get(movimiento) ?? 0;
+      // Nunca por encima de lo que Odoo dice que queda disponible en esa línea
+      const tope = Number(l.quantity ?? 0);
+      const cantidad = pedida > 0 ? Math.min(pedida, tope > 0 ? tope : pedida) : 0;
+      if (cantidad > TOLERANCIA) puestas++;
+      const wl = await ex("stock.return.picking.line", "write", [[l.id], { quantity: cantidad }], { context: contexto });
+      if (wl.error) throw new Error(mensajeOdoo(wl, "poner las cantidades a devolver"));
+    }
+    if (!puestas) {
+      throw new Error(
+        "Odoo no deja devolver ninguno de estos artículos en esta entrega: ya se devolvieron antes o la entrega no los admite. Revisá las devoluciones anteriores del pedido en Odoo.",
+      );
+    }
+  } else {
+    // Odoo no armó ninguna línea: se arman a mano con lo disponible que ya calculamos.
+    const aCrear = lineas
+      .filter((l) => l.cantidad > TOLERANCIA)
+      .map((l) => [0, 0, {
         product_id: l.product_id,
         quantity: l.cantidad,
         move_id: l.move_id,
         to_refund: true,
         ...(l.uom_id ? { uom_id: l.uom_id } : {}),
-      },
-    ]),
-  };
-
-  let rc = await ex("stock.return.picking", "create", [valores], { context: contexto });
-  // Algunas versiones de Odoo no tienen "uom_id" en la línea del asistente: se reintenta sin él
-  if (rc.error && /uom_id/i.test(String(rc.error?.data?.message || ""))) {
-    valores.product_return_moves = lineas.map((l) => [
-      0,
-      0,
-      { product_id: l.product_id, quantity: l.cantidad, move_id: l.move_id, to_refund: true },
-    ]);
-    rc = await ex("stock.return.picking", "create", [valores], { context: contexto });
+      }]);
+    if (!aCrear.length) {
+      throw new Error("No quedó ningún artículo con cantidad por devolver en esta entrega.");
+    }
+    let wr = await ex("stock.return.picking", "write", [[wizard], { product_return_moves: aCrear }], { context: contexto });
+    // Algunas versiones no tienen «uom_id» en la línea del asistente: se reintenta sin él
+    if (wr.error && /uom_id/i.test(String(wr.error?.data?.message || ""))) {
+      const sinUom = aCrear.map((c: any) => [0, 0, { ...c[2], uom_id: undefined }]);
+      wr = await ex("stock.return.picking", "write", [[wizard], { product_return_moves: sinUom }], { context: contexto });
+    }
+    if (wr.error) throw new Error(mensajeOdoo(wr, "preparar las líneas de la devolución"));
   }
-  if (rc.error) throw new Error(mensajeOdoo(rc, "crear la devolución"));
 
-  const rr = await ex("stock.return.picking", "create_returns", [[rc.result]], { context: contexto });
+  // 4) Confirmar. Si Odoo igual dice que no hay líneas, se devuelve su mensaje tal cual:
+  //    no se fuerza nada, porque forzar una devolución mete stock que no existe.
+  const rr = await ex("stock.return.picking", "create_returns", [[wizard]], { context: contexto });
   if (rr.error) throw new Error(mensajeOdoo(rr, "confirmar la devolución"));
 
   const res = rr.result;
@@ -391,14 +484,21 @@ serve(async (req) => {
       // Devoluciones que el pedido ya tiene en Odoo: puede que esta mercadería ya volvió.
       // Si fue así, hay que usar «Ya se devolvió a mano» y NO mandar otra devolución.
       devoluciones_previas: datos.entradas,
-      lineas: plan.map((l) => ({
-        producto: l.producto,
-        codigo: l.codigo,
-        pedida: l.pedida,
-        se_devuelve: l.reparto.length ? l.cubierta : 0,
-        entregas: [...new Set(l.reparto.map((r) => datos.nombres[r.picking_id] ?? r.picking_id))],
-        problema: l.problema,
-      })),
+      lineas: plan.map((l) => {
+        // Lo que Odoo tiene de esta línea de venta, para que la pantalla pueda explicar
+        // por qué una cantidad no se devuelve entera
+        const movs = datos.movimientos.filter((m) => m.sale_line_id === l.linea_odoo_id);
+        return {
+          producto: l.producto,
+          codigo: l.codigo,
+          pedida: l.pedida,
+          se_devuelve: l.reparto.length ? l.cubierta : 0,
+          ya_devuelto: redondear(movs.reduce((a, m) => a + m.devuelto, 0)),
+          disponible: redondear(movs.reduce((a, m) => a + m.disponible, 0)),
+          entregas: [...new Set(l.reparto.map((r) => datos.nombres[r.picking_id] ?? r.picking_id))],
+          problema: l.problema,
+        };
+      }),
     };
 
     if (accion === "revisar") {
