@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { X, Download } from "lucide-react";
 import { useAuth } from "../../contexts/AuthContext";
 import {
@@ -6,6 +6,7 @@ import {
   resumenEntregas,
   exportarEntregas,
 } from "../../lib/exportExcel";
+import { entregasDeUnDia } from "../../lib/consultas";
 import { formatearMonto } from "../../utils/helpers";
 
 const TZ = "America/Argentina/Buenos_Aires";
@@ -21,19 +22,46 @@ function diaLargo(dia) {
   return texto.charAt(0).toUpperCase() + texto.slice(1);
 }
 
-export default function ExportarEntregasModal({
-  pedidos,
-  usuariosMap,
-  onClose,
-}) {
+export default function ExportarEntregasModal({ usuariosMap, onClose }) {
   const { perfil } = useAuth();
   const hoy = claveDia(new Date());
   const [dia, setDia] = useState(hoy);
   const [generando, setGenerando] = useState(false);
   const [error, setError] = useState("");
 
+  // Las entregas del día elegido se consultan a la base. Antes se armaban con la
+  // lista que la app tenía en memoria, así que un día que no estuviera cargado
+  // salía como "no hubo entregas" y el Excel podía quedar incompleto sin avisar.
+  const [entregas, setEntregas] = useState([]);
+  const [cargando, setCargando] = useState(true);
+
+  useEffect(() => {
+    if (!dia) {
+      setEntregas([]);
+      return;
+    }
+    let vivo = true;
+    (async () => {
+      setCargando(true);
+      setError("");
+      try {
+        const lista = await entregasDeUnDia(dia);
+        if (vivo) setEntregas(lista);
+      } catch (e) {
+        if (!vivo) return;
+        setEntregas([]);
+        setError(e.message);
+      } finally {
+        if (vivo) setCargando(false);
+      }
+    })();
+    return () => {
+      vivo = false;
+    };
+  }, [dia]);
+
   const resumen = dia
-    ? resumenEntregas(pedidos, dia)
+    ? resumenEntregas(entregas, dia)
     : { cantidad: 0, total: 0, sinMonto: 0 };
 
   const descargar = async () => {
@@ -41,7 +69,7 @@ export default function ExportarEntregasModal({
     setError("");
     try {
       const ok = await exportarEntregas(
-        pedidos,
+        entregas,
         usuariosMap,
         dia,
         perfil?.nombre,
@@ -162,7 +190,7 @@ export default function ExportarEntregasModal({
             </div>
           </div>
 
-          {dia && resumen.cantidad === 0 && (
+          {dia && !cargando && resumen.cantidad === 0 && (
             <p
               style={{
                 fontSize: 13,
@@ -197,12 +225,12 @@ export default function ExportarEntregasModal({
           <button
             className="btn btn-primary"
             onClick={descargar}
-            disabled={generando || !dia || resumen.cantidad === 0}
+            disabled={generando || cargando || !dia || resumen.cantidad === 0}
           >
-            {generando ? (
+            {generando || cargando ? (
               <>
                 <span className="spinner" />
-                Generando...
+                {generando ? "Generando..." : "Buscando..."}
               </>
             ) : (
               <>

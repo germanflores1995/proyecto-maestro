@@ -237,6 +237,8 @@ export default function ListaConstancias({ tipo, recargarKey = 0 }) {
         <DetalleConstancia
           constancia={abierta}
           onClose={() => setAbierta(null)}
+          /* Guardar observaciones no cierra el detalle: solo refresca la lista de atrás */
+          onActualizar={cargar}
           onCambio={async (msg) => {
             setAbierta(null);
             setAviso(msg);

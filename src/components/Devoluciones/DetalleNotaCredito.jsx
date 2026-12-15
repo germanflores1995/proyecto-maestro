@@ -1,13 +1,14 @@
 import { useEffect, useState } from "react";
 import { Check, CheckCircle2, Printer, X } from "lucide-react";
 import { imprimirComprobante } from "../../lib/imprimir";
-import { BloqueObservaciones, ObservacionesCaja } from "./Observaciones";
+import { ObservacionesCaja, ObservacionesEditables } from "./Observaciones";
 import { useAuth } from "../../contexts/AuthContext";
 import { formatearFechaHora } from "../../utils/helpers";
 import {
   anularNotaCredito,
   cantidadTexto,
   guardarObservacionesCaja,
+  guardarObservacionesNota,
   marcarNotaRealizada,
   marcarRetornoManual,
   retornoHecho,
@@ -127,7 +128,7 @@ export function imprimirNotaCredito(n) {
 }
 
 // Detalle de una nota de crédito (ventana, igual que el detalle de un pedido)
-export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio }) {
+export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio, onActualizar }) {
   const { perfil, esAdmin } = useAuth();
   const [confirmando, setConfirmando] = useState(null); // "realizar" | "anular"
   const [procesando, setProcesando] = useState(false);
@@ -141,6 +142,48 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
   // Si el stock ya volvió, no se anula: la mercadería está adentro del almacén.
   const puedeAnular =
     modo === "gestion" && n.estado === "pendiente" && !yaDevuelto && (esAdmin || n.creado_por === perfil?.id);
+
+  // Observaciones de la nota: las de quien la cargó. Se corrigen acá mismo,
+  // porque pasa seguido que la nota se carga sin la observación o hay que
+  // cambiarla. Una anulada no se toca: es un registro cerrado.
+  // Son distintas de las de Caja, más abajo: cada cuadro tiene su dueño.
+  const puedeEditarObsNota =
+    (esAdmin || perfil?.rol === "encargado_expedicion") && n.estado !== "anulada";
+  const [obsNota, setObsNota] = useState(n.observaciones || "");
+  const [guardandoObsNota, setGuardandoObsNota] = useState(false);
+  const [obsNotaGuardada, setObsNotaGuardada] = useState(false);
+  const [errorObsNota, setErrorObsNota] = useState("");
+  // De quién fue la última edición: la nota se imprime, así que si el texto
+  // cambia después tiene que poder verse quién lo cambió.
+  const [pieObsNota, setPieObsNota] = useState(
+    n.observaciones_at
+      ? `Editada ${formatearFechaHora(n.observaciones_at)}${n.observaciones_por_nombre ? ` · ${n.observaciones_por_nombre}` : ""}`
+      : null,
+  );
+
+  useEffect(() => {
+    setObsNota(n.observaciones || "");
+    setObsNotaGuardada(false);
+    setErrorObsNota("");
+  }, [n.id, n.observaciones]);
+
+  const guardarObsNota = async () => {
+    setGuardandoObsNota(true);
+    setErrorObsNota("");
+    setObsNotaGuardada(false);
+    try {
+      await guardarObservacionesNota(n.id, obsNota);
+      setObsNotaGuardada(true);
+      setPieObsNota(
+        obsNota.trim() ? `Editada recién${perfil?.nombre ? ` · ${perfil.nombre}` : ""}` : null,
+      );
+      onActualizar?.();
+    } catch (e) {
+      setErrorObsNota(e.message);
+    } finally {
+      setGuardandoObsNota(false);
+    }
+  };
 
   // Observaciones de Caja: las escribe Caja y quedan guardadas en la nota.
   // Se pueden editar mientras la nota no esté anulada; después quedan de lectura.
@@ -194,7 +237,9 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
       await guardarObservacionesCaja(n.id, obsCaja.trim());
       setObsGuardada(true);
       setGuardandoObs(false);
-      if (avisar) onCambio(`Observaciones guardadas en la nota de crédito #${n.id}.`);
+      // Refresca la lista de atrás sin cerrar el detalle. El cuadro ya avisa
+      // «Guardado» por su cuenta.
+      if (avisar) onActualizar?.();
       return true;
     } catch (e) {
       setErrorObs(e.message);
@@ -263,7 +308,20 @@ export default function DetalleNotaCredito({ nota: n, modo, onClose, onCambio })
             <Info label="Total a devolver" value={<span style={{ fontSize: 17, fontWeight: 800, color: "var(--primary)" }}>{pesos(n.total)}</span>} />
           </div>
 
-          <BloqueObservaciones texto={n.observaciones} />
+          <ObservacionesEditables
+            valor={obsNota}
+            onCambio={(v) => {
+              setObsNota(v);
+              setObsNotaGuardada(false);
+            }}
+            onGuardar={guardarObsNota}
+            guardando={guardandoObsNota}
+            guardado={obsNotaGuardada}
+            error={errorObsNota}
+            pie={pieObsNota}
+            soloLectura={!puedeEditarObsNota}
+            placeholder="Cualquier aclaración sobre esta nota de crédito"
+          />
 
           {(puedeEscribirCaja || n.observaciones_caja) && (
             <ObservacionesCaja

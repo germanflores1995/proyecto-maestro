@@ -2,9 +2,14 @@ import { useState } from "react";
 import { Check, Printer, X } from "lucide-react";
 import { useAuth } from "../../contexts/AuthContext";
 import { formatearFechaHora } from "../../utils/helpers";
-import { anularConstancia, cantidadTexto, marcarConstanciaRealizada } from "../../lib/notasCredito";
+import {
+  anularConstancia,
+  cantidadTexto,
+  guardarObservacionesConstancia,
+  marcarConstanciaRealizada,
+} from "../../lib/notasCredito";
 import { imprimirComprobante } from "../../lib/imprimir";
-import { BloqueObservaciones } from "./Observaciones";
+import { ObservacionesEditables } from "./Observaciones";
 
 // Cambios, pendientes de entrega y devoluciones rechazadas:
 // detalle, impresión, «realizado» (cambios y pendientes de entrega) y anulación
@@ -153,7 +158,7 @@ function Dato({ titulo, children }) {
   );
 }
 
-export default function DetalleConstancia({ constancia: c, onClose, onCambio }) {
+export default function DetalleConstancia({ constancia: c, onClose, onCambio, onActualizar }) {
   const { perfil, esAdmin } = useAuth();
   const [confirmando, setConfirmando] = useState(null); // "realizar" | "anular"
   const [procesando, setProcesando] = useState(false);
@@ -165,6 +170,44 @@ export default function DetalleConstancia({ constancia: c, onClose, onCambio }) 
   const puedeAnular = vigente && (esAdmin || c.creado_por === perfil?.id);
   const puedeRealizar = (c.tipo === "cambio" || c.tipo === "pendiente_entrega") && c.estado === "pendiente";
   const esEntrega = c.tipo === "pendiente_entrega";
+
+  // Observaciones: se corrigen acá mismo. Pasa seguido que la constancia se carga
+  // sin la observación, o que hay que cambiarla después.
+  // Una anulada no se toca: es un registro cerrado.
+  const puedeEditarObs =
+    (esAdmin || perfil?.rol === "encargado_expedicion") && c.estado !== "anulada";
+  const [obs, setObs] = useState(c.observaciones || "");
+  const [guardandoObs, setGuardandoObs] = useState(false);
+  const [obsGuardada, setObsGuardada] = useState(false);
+  const [errorObs, setErrorObs] = useState("");
+  // De quién fue la última edición. Importa porque la constancia se imprime y la
+  // firma el cliente: si el texto cambia después, tiene que poder verse.
+  const [pieObs, setPieObs] = useState(
+    c.observaciones_at
+      ? `Editada ${formatearFechaHora(c.observaciones_at)}${c.observaciones_por_nombre ? ` · ${c.observaciones_por_nombre}` : ""}`
+      : null,
+  );
+
+  const guardarObs = async () => {
+    setGuardandoObs(true);
+    setErrorObs("");
+    setObsGuardada(false);
+    try {
+      await guardarObservacionesConstancia(c.id, obs);
+      setObsGuardada(true);
+      setPieObs(
+        obs.trim()
+          ? `Editada recién${perfil?.nombre ? ` · ${perfil.nombre}` : ""}`
+          : null,
+      );
+      // Refresca la lista de atrás sin cerrar el detalle
+      onActualizar?.();
+    } catch (e) {
+      setErrorObs(e.message);
+    } finally {
+      setGuardandoObs(false);
+    }
+  };
 
   const ejecutar = async () => {
     setProcesando(true);
@@ -222,7 +265,20 @@ export default function DetalleConstancia({ constancia: c, onClose, onCambio }) 
             )}
           </div>
 
-          <BloqueObservaciones texto={c.observaciones} />
+          <ObservacionesEditables
+            valor={obs}
+            onCambio={(v) => {
+              setObs(v);
+              setObsGuardada(false);
+            }}
+            onGuardar={guardarObs}
+            guardando={guardandoObs}
+            guardado={obsGuardada}
+            error={errorObs}
+            pie={pieObs}
+            soloLectura={!puedeEditarObs}
+            placeholder="Cualquier aclaración sobre este registro"
+          />
 
           {grupos.map((g) => (
             <div key={g.sentido} style={{ marginBottom: 14 }}>

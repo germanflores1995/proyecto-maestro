@@ -1,7 +1,8 @@
 import { useState, useMemo } from "react";
 import { LayoutGrid, List as ListIcon, History } from "lucide-react";
 import { useAuth } from "../../contexts/AuthContext";
-import { useAppData } from "../../hooks/useAppData";
+import { useAppData, DIAS_HISTORIAL } from "../../hooks/useAppData";
+import BusquedaHistorial from "../shared/BusquedaHistorial";
 import { ESTADOS } from "../../utils/constants";
 import {
   coincideNumero,
@@ -76,6 +77,9 @@ export default function VendedorView({ busqueda }) {
   const [ordenTabla, setOrdenTabla] = usePreferencia("mis_pedidos.orden_tabla", null);
   const [orden, setOrden] = useState("prioridad");
   const [pedidoDetalle, setPedidoDetalle] = useState(null);
+  // Resultados de «buscar en el historial»: mientras haya, se muestran en lugar
+  // de la lista normal, con la misma tabla
+  const [delHistorial, setDelHistorial] = useState(null);
 
   const { pedidos, usuarios, clientesMap, usuariosMap, loading, refetch } =
     useAppData();
@@ -308,10 +312,36 @@ export default function VendedorView({ busqueda }) {
         </div>
       </div>
 
+      <BusquedaHistorial
+        busqueda={busqueda}
+        diasEnMemoria={DIAS_HISTORIAL}
+        onResultados={setDelHistorial}
+      />
+
       {loading ? (
         <div style={{ display: "flex", justifyContent: "center", padding: 60 }}>
           <span className="spinner" style={{ width: 24, height: 24 }} />
         </div>
+      ) : delHistorial ? (
+        /* Los resultados del historial se muestran con la tabla de siempre, sin
+           pestañas: un pedido viejo no entra en "para armar" ni en "listos". */
+        <TablaMisPedidos
+          pedidos={delHistorial}
+          respetarOrden
+          sinPestanas
+          usuariosMap={usuariosMap}
+          orden={ordenTabla}
+          onOrdenar={(key) => {
+            const siguiente =
+              !ordenTabla || ordenTabla.col !== key
+                ? { col: key, dir: 1 }
+                : ordenTabla.dir === 1
+                  ? { col: key, dir: -1 }
+                  : null;
+            setOrdenTabla(siguiente);
+          }}
+          onSelect={setPedidoDetalle}
+        />
       ) : vista === "lista" ? (
         <TablaMisPedidos
           pedidos={baseTabla || base}

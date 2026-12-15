@@ -2,13 +2,13 @@ import { useState, useEffect, useMemo } from "react";
 import { Download } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../contexts/AuthContext";
-import { useAppData } from "../../hooks/useAppData";
 import { formatearMonto } from "../../utils/helpers";
 import {
   claveDia,
   entregasDelDia,
   exportarEntregas,
 } from "../../lib/exportExcel";
+import { entregasDeUnMes, usuariosPorId } from "../../lib/consultas";
 import SelectorMes from "./SelectorMes";
 
 const TZ = "America/Argentina/Buenos_Aires";
@@ -128,7 +128,6 @@ const CSS = `
 
 export default function MetricasView() {
   const { esAdmin, puedeVerMetricas, puedeExportarExcel, perfil } = useAuth();
-  const { pedidos, usuariosMap, loading } = useAppData();
 
   const hoy = claveDia(new Date());
   const [anio, setAnio] = useState(parseInt(hoy.slice(0, 4), 10));
@@ -138,6 +137,38 @@ export default function MetricasView() {
   const [guardando, setGuardando] = useState(false);
   const [exportando, setExportando] = useState(false);
   const [error, setError] = useState("");
+
+  // Las entregas del mes que se está mirando se consultan a la base cada vez que
+  // cambia el mes. Antes esta pantalla usaba la lista que la app tenía en memoria,
+  // y por eso podía mostrar un mes incompleto sin avisar.
+  const [pedidos, setPedidos] = useState([]);
+  const [usuariosMap, setUsuariosMap] = useState({});
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    let vivo = true;
+    (async () => {
+      setLoading(true);
+      setError("");
+      try {
+        const [entregas, usuarios] = await Promise.all([
+          entregasDeUnMes(anio, mes + 1),
+          usuariosPorId(),
+        ]);
+        if (!vivo) return;
+        setPedidos(entregas);
+        setUsuariosMap(usuarios);
+      } catch (e) {
+        if (!vivo) return;
+        setError(e.message);
+      } finally {
+        if (vivo) setLoading(false);
+      }
+    })();
+    return () => {
+      vivo = false;
+    };
+  }, [anio, mes]);
 
   useEffect(() => {
     supabase

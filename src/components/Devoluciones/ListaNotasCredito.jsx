@@ -361,7 +361,14 @@ export default function ListaNotasCredito({ modo, recargarKey = 0 }) {
       )}
 
       {abierta && (
-        <DetalleNotaCredito nota={abierta} modo={modo} onClose={() => setAbierta(null)} onCambio={alCambiar} />
+        <DetalleNotaCredito
+          nota={abierta}
+          modo={modo}
+          onClose={() => setAbierta(null)}
+          onCambio={alCambiar}
+          /* Guardar observaciones no cierra el detalle: solo refresca la lista */
+          onActualizar={cargar}
+        />
       )}
     </div>
   );

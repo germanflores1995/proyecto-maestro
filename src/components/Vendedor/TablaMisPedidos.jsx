@@ -4,6 +4,8 @@ import { ESTADOS } from "../../utils/constants";
 import { formatearMonto, formatearFechaHora } from "../../utils/helpers";
 import MarcaCuenta from "../shared/MarcaCuenta";
 import { useCuentasPendientes } from "../../hooks/useCuentasPendientes";
+import { usePaginacion } from "../../hooks/usePaginacion";
+import Paginador from "../shared/Paginador";
 import { limpiarCliente } from "../../utils/ordenar";
 
 // Columnas con ancho proporcional. La tabla ocupa todo el ancho sin scroll horizontal.
@@ -106,7 +108,7 @@ function ordenPorDefecto(lista, pestana) {
 // respetarOrden: true cuando la lista ya viene ordenada por el selector "Ordenar" de la pantalla.
 // En ese caso no se aplica el orden por defecto de la pestaña. El orden por título de columna
 // (orden) sigue mandando sobre todo cuando está activo.
-export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar, onSelect, respetarOrden = false }) {
+export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar, onSelect, respetarOrden = false, sinPestanas = false }) {
   const [pestana, setPestana] = useState("para_armar");
   const { indice: indiceCuentas } = useCuentasPendientes();
   const [anchos, setAnchos] = useState(leerAnchos);
@@ -162,7 +164,9 @@ export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar
   );
 
   const filas = useMemo(() => {
-    const delGrupo = pedidos.filter(enGrupo[pestana]);
+    // Con sinPestanas se muestran todos los pedidos recibidos, sin agrupar:
+    // es lo que hace falta para los resultados de una búsqueda en el historial.
+    const delGrupo = sinPestanas ? pedidos : pedidos.filter(enGrupo[pestana]);
     let lista = respetarOrden ? delGrupo : ordenPorDefecto(delGrupo, pestana);
     if (orden?.col) {
       lista = [...lista].sort((a, b) => {
@@ -175,13 +179,20 @@ export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar
       });
     }
     return lista;
-  }, [pedidos, pestana, usuariosMap, orden, respetarOrden]);
+  }, [pedidos, pestana, usuariosMap, orden, respetarOrden, sinPestanas]);
+
+  // Paginado: al cambiar de pestaña o de orden se vuelve a la primera página
+  const pag = usePaginacion(
+    filas,
+    `${pestana}|${sinPestanas ? "hist" : ""}|${orden?.col || ""}|${orden?.dir || ""}`,
+  );
 
   return (
     <div>
       <style>{CSS}</style>
 
       {/* Pestañas */}
+      {!sinPestanas && (
       <div className="mp-tabs">
         {PESTANAS.map((t) => {
           const activa = pestana === t.key;
@@ -221,6 +232,7 @@ export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar
           );
         })}
       </div>
+      )}
 
       <div className="card" style={{ padding: 0, overflow: "hidden" }}>
         <table className="mp-tabla" ref={tablaRef}>
@@ -278,18 +290,27 @@ export default function TablaMisPedidos({ pedidos, usuariosMap, orden, onOrdenar
             </tr>
           </thead>
           <tbody>
-            {filas.map((p) => (
+            {pag.porcion.map((p) => (
               <Fila key={p.id} pedido={p} usuariosMap={usuariosMap} onSelect={onSelect} indiceCuentas={indiceCuentas} />
             ))}
           </tbody>
         </table>
 
-        {filas.length === 0 && (
+        {pag.total === 0 && (
           <div style={{ padding: "30px 10px", textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
-            No hay pedidos en esta pestaña.
+            {sinPestanas ? "No hay pedidos para mostrar." : "No hay pedidos en esta pestaña."}
           </div>
         )}
       </div>
+
+      <Paginador
+        pagina={pag.pagina}
+        totalPaginas={pag.totalPaginas}
+        total={pag.total}
+        desde={pag.desde}
+        hasta={pag.hasta}
+        onPagina={pag.setPagina}
+      />
     </div>
   );
 }

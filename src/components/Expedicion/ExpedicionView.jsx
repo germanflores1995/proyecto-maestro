@@ -8,7 +8,8 @@ import {
   ArrowUp,
   ArrowDown,
 } from "lucide-react";
-import { useAppData } from "../../hooks/useAppData";
+import { useAppData, DIAS_HISTORIAL } from "../../hooks/useAppData";
+import { totalesEntregas } from "../../lib/consultas";
 import { ESTADOS, ESTADOS_ACTIVOS_ORDENADOS } from "../../utils/constants";
 import {
   coincideNumero,
@@ -17,7 +18,6 @@ import {
   ordenarPorCliente,
   ordenarPorVendedor,
   esHoy,
-  esDeEsteMes,
   formatearMonto,
   formatearFechaCorta,
   formatearFechaHora,
@@ -27,6 +27,9 @@ import ExportarEntregasModal from "./ExportarEntregasModal";
 import { useAuth } from "../../contexts/AuthContext";
 import { useCuentasPendientes } from "../../hooks/useCuentasPendientes";
 import MarcaCuenta from "../shared/MarcaCuenta";
+import BusquedaHistorial from "../shared/BusquedaHistorial";
+import Paginador from "../shared/Paginador";
+import { usePaginacion } from "../../hooks/usePaginacion";
 import { supabase } from "../../lib/supabase";
 import { etiquetaCategoria, ordenCategoria, esUbicacionEspecial } from "../../utils/bultos";
 import { ordenarConHorario, formatearHoraDesde, horaVigente } from "../../utils/horarios";
@@ -185,6 +188,12 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
       .sort((a, b) => (a.nombre || "").localeCompare(b.nombre || ""));
   }, [pedidos, usuarios]);
 
+  // Resultados de «buscar en el historial». Mientras haya, la lista pasa a
+  // mostrarlos a ellos, con la misma tabla y las mismas tarjetas de siempre.
+  // No se les aplican pestañas ni filtro de fecha: un pedido de hace tres meses
+  // no entra en ninguna pestaña, y el sentido de buscarlo es poder verlo.
+  const [delHistorial, setDelHistorial] = useState(null);
+
   const filtrados = useMemo(() => {
     let lista = pedidosVisibles;
 
@@ -235,6 +244,21 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
     usuariosMap,
   ]);
 
+  // Lo que se dibuja: los resultados del historial si los hay, si no la lista
+  // filtrada. El orden elegido arriba se respeta en los dos casos.
+  const listaMostrada = useMemo(() => {
+    if (!delHistorial) return filtrados;
+    return ordenarLista(delHistorial, orden, usuariosMap) || delHistorial;
+  }, [delHistorial, filtrados, orden, usuariosMap]);
+
+  // Paginado. La clave hace volver a la primera página cuando cambia algo que
+  // rearma la lista; sin eso, uno parado en la página 5 cambia de pestaña y ve
+  // una pantalla vacía.
+  const pag = usePaginacion(
+    listaMostrada,
+    `${tab}|${filtroEstado}|${filtroVendedor}|${filtroFecha}|${busqueda}|${orden}|${delHistorial ? "hist" : ""}`,
+  );
+
   // Bultos de los pedidos listos (para mostrarlos en las tarjetas)
   const [bultosPorPedido, setBultosPorPedido] = useState({});
   const idsListos = useMemo(
@@ -274,19 +298,45 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
   );
   const cantEntregadosBusq = busqueda ? entregadosHoy.filter(coincideBusqueda).length : entregadosHoy.length;
 
-  // Montos. El de cada pedido se trae de Odoo al marcarlo entregado: acá solo se suma.
-  const sumarMontos = (lista) => lista.reduce((acc, p) => acc + (Number(p.monto) || 0), 0);
+  // Montos. Los suma la base, no el navegador (src/utils/totales_entregas.sql).
+  //
+  // Antes se sumaban recorriendo la lista de pedidos en memoria. Eso obligaba a
+  // tener el mes entero cargado para el total mensual, y si la lista venía
+  // recortada el total salía mal sin avisar. Ahora vuelve una sola fila con los
+  // montos ya sumados, y el día y el mes se cortan en hora de Buenos Aires,
+  // igual que el Excel.
+  //
+  // El número de entregas de hoy hace de señal: cuando alguien marca un pedido
+  // como entregado, cambia y los totales se vuelven a pedir. Se cuenta sobre la
+  // lista completa y no sobre la filtrada, para que mover un filtro no dispare
+  // una consulta al servidor.
+  const entregasDeHoy = pedidos.filter(
+    (p) => p.estado === "entregado" && esHoy(p.entregado_at),
+  ).length;
+  const [totales, setTotales] = useState(null);
+  const [errorTotales, setErrorTotales] = useState("");
 
-  // El del administrador: todos los pedidos entregados del día, de todos los vendedores.
-  const montoDelDiaTodos = sumarMontos(entregadosHoy);
+  useEffect(() => {
+    if (!verMontoDelDia && !verTotalesVentas) return;
+    let vivo = true;
+    (async () => {
+      try {
+        const t = await totalesEntregas(perfil?.id || null);
+        if (!vivo) return;
+        setTotales(t);
+        setErrorTotales("");
+      } catch (e) {
+        if (vivo) setErrorTotales(e.message);
+      }
+    })();
+    return () => {
+      vivo = false;
+    };
+  }, [perfil?.id, entregasDeHoy, verMontoDelDia, verTotalesVentas]);
 
-  // Los de Ventas: SIEMPRE los propios, sean vendedor o encargado de ventas. El encargado
-  // ve la cola de todos (soloPropios es false para él), pero su total es su número personal,
-  // así que no se calcula sobre la lista que ve en pantalla sino sobre lo que entregó él.
-  const esMio = (p) => p.vendedor_id === perfil?.id;
-  const misEntregados = pedidos.filter((p) => p.estado === "entregado" && esMio(p));
-  const miTotalDelDia = sumarMontos(misEntregados.filter((p) => esHoy(p.entregado_at)));
-  const miTotalDelMes = sumarMontos(misEntregados.filter((p) => esDeEsteMes(p.entregado_at)));
+  // Mientras no llegó la respuesta se muestran puntos, no un cero: un cero
+  // inventado se lee como "hoy no se entregó nada".
+  const monto = (valor) => (totales ? formatearMonto(valor) : "…");
   // Tocar "Entregados hoy": va a la lista de entregas del día, sin filtros que la recorten
   const verEntregadosHoy = () => {
     setTab("entregados");
@@ -333,12 +383,12 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
               />
             )}
             {verMontoDelDia && (
-              <KpiCard label="Monto total" value={formatearMonto(montoDelDiaTodos)} />
+              <KpiCard label="Monto total" value={monto(totales?.montoDiaTodos)} />
             )}
             {verTotalesVentas && (
               <>
-                <KpiCard label="Total diario" value={formatearMonto(miTotalDelDia)} />
-                <KpiCard label="Total mensual" value={formatearMonto(miTotalDelMes)} />
+                <KpiCard label="Total diario" value={monto(totales?.montoDiaVendedor)} />
+                <KpiCard label="Total mensual" value={monto(totales?.montoMesVendedor)} />
               </>
             )}
           </div>
@@ -361,6 +411,21 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
       </div>
 
       {/* Pestañas */}
+      {errorTotales && (
+        <div
+          style={{
+            marginBottom: 12,
+            padding: "10px 12px",
+            borderRadius: 8,
+            background: "var(--danger-bg)",
+            color: "var(--danger)",
+            fontSize: 12.5,
+          }}
+        >
+          {errorTotales}
+        </div>
+      )}
+
       <div className="exp-tabs" style={styles.tabs}>
         {[
           { key: "armar", label: "Para armar", n: cantArmar, color: "var(--primary)", bg: "var(--primary-subtle)" },
@@ -444,8 +509,8 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
 
         <div className="exp-espacio" />
         <span className="exp-cuenta">
-          {filtrados.length} pedido{filtrados.length !== 1 ? "s" : ""}
-          {busqueda ? (filtrados.length !== 1 ? " coinciden" : " coincide") : ""}
+          {pag.total} pedido{pag.total !== 1 ? "s" : ""}
+          {busqueda && !delHistorial ? (pag.total !== 1 ? " coinciden" : " coincide") : ""}
         </span>
 
         <div className="exp-vista" style={styles.viewToggle}>
@@ -472,11 +537,17 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
         </div>
       </div>
 
+      <BusquedaHistorial
+        busqueda={busqueda}
+        diasEnMemoria={DIAS_HISTORIAL}
+        onResultados={setDelHistorial}
+      />
+
       {loading ? (
         <div style={{ display: "flex", justifyContent: "center", padding: 60 }}>
           <span className="spinner" style={{ width: 24, height: 24 }} />
         </div>
-      ) : filtrados.length === 0 ? (
+      ) : pag.total === 0 ? (
         <div className="empty-state">
           <PackageSearch size={36} />
           <p style={{ fontSize: 14, fontWeight: 600 }}>
@@ -492,33 +563,44 @@ export default function ExpedicionView({ busqueda, notifActivas, onNuevoPedido }
             {busqueda ? "Probá con otra búsqueda o ajustá los filtros." : "Probá ajustando los filtros."}
           </p>
         </div>
-      ) : vista === "lista" ? (
-        <TablaPedidos
-          pedidos={filtrados}
-          clientesMap={clientesMap}
-          usuariosMap={usuariosMap}
-          miId={esVendedor ? perfil?.id : null}
-          onSelect={setPedidoDetalle}
-          indiceCuentas={indiceCuentas}
-        />
       ) : (
-        <div className="exp-tarjetas">
-          {filtrados.map((p) => (
-            <TarjetaCompacta
-              key={p.id}
-              pedido={p}
-              cliente={clientesMap[p.cliente_id]}
-              vendedor={usuariosMap[p.vendedor_id]}
-              bultos={bultosPorPedido[p.id]}
-              onClick={() => setPedidoDetalle(p)}
+        <>
+          {vista === "lista" ? (
+            <TablaPedidos
+              pedidos={pag.porcion}
+              clientesMap={clientesMap}
+              usuariosMap={usuariosMap}
+              miId={esVendedor ? perfil?.id : null}
+              onSelect={setPedidoDetalle}
               indiceCuentas={indiceCuentas}
             />
-          ))}
-        </div>
+          ) : (
+            <div className="exp-tarjetas">
+              {pag.porcion.map((p) => (
+                <TarjetaCompacta
+                  key={p.id}
+                  pedido={p}
+                  cliente={clientesMap[p.cliente_id]}
+                  vendedor={usuariosMap[p.vendedor_id]}
+                  bultos={bultosPorPedido[p.id]}
+                  onClick={() => setPedidoDetalle(p)}
+                  indiceCuentas={indiceCuentas}
+                />
+              ))}
+            </div>
+          )}
+          <Paginador
+            pagina={pag.pagina}
+            totalPaginas={pag.totalPaginas}
+            total={pag.total}
+            desde={pag.desde}
+            hasta={pag.hasta}
+            onPagina={pag.setPagina}
+          />
+        </>
       )}
       {mostrarExportar && (
         <ExportarEntregasModal
-          pedidos={pedidos}
           usuariosMap={usuariosMap}
           onClose={() => setMostrarExportar(false)}
         />

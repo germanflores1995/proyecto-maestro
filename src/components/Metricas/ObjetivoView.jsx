@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Target, TrendingUp, Wallet, Package, Pencil } from "lucide-react";
 import { supabase } from "../../lib/supabase";
+import { traerPorTramos } from "../../lib/consultas";
 import { useAuth } from "../../contexts/AuthContext";
 import { formatearMonto } from "../../utils/presupuestos";
 import SelectorMes from "./SelectorMes";
@@ -80,13 +81,16 @@ export default function ObjetivoView() {
       setCargando(true);
       setError("");
       const [resPedidos, resObjetivo] = await Promise.all([
-        supabase
-          .from("pedidos")
-          .select("vendedor_odoo, monto, estado, numero_pedido, entregado_at")
-          .eq("estado", "entregado")
-          .gte("entregado_at", rango.desde)
-          .lt("entregado_at", rango.hasta)
-          .limit(10000),
+        traerPorTramos(() =>
+          supabase
+            .from("pedidos")
+            .select("vendedor_odoo, monto, estado, numero_pedido, entregado_at")
+            .eq("estado", "entregado")
+            .gte("entregado_at", rango.desde)
+            .lt("entregado_at", rango.hasta)
+            .order("entregado_at", { ascending: true })
+            .order("id", { ascending: true }),
+        ),
         supabase.from("objetivos_mensuales").select("monto").eq("mes", rango.clave).maybeSingle(),
       ]);
       if (!vivo) return;

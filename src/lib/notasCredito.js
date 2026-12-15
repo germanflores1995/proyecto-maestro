@@ -88,6 +88,24 @@ export async function crearNotaCredito({ pedido, items, observaciones }) {
 }
 
 // Observaciones que escribe Caja sobre una nota de crédito (campo aparte del de quien la carga)
+// Corregir o completar las observaciones con las que se cargó la nota.
+// Distinto de guardarObservacionesCaja: ese es el cuadro propio de Caja.
+// Necesita src/utils/devoluciones_v8.sql.
+export async function guardarObservacionesNota(id, texto) {
+  const { error } = await supabase.rpc("guardar_observaciones_nota", {
+    p_id: id,
+    p_texto: texto || null,
+  });
+  if (error) {
+    const falta = /guardar_observaciones_nota/i.test(error.message || "");
+    throw new Error(
+      falta
+        ? "Falta instalar la función en Supabase (src/utils/devoluciones_v8.sql)."
+        : error.message,
+    );
+  }
+}
+
 export async function guardarObservacionesCaja(id, texto) {
   const { error } = await supabase.rpc("guardar_observaciones_caja", { p_id: id, p_texto: texto || null });
   if (error) throw new Error(error.message);
@@ -200,6 +218,23 @@ export async function crearConstancia({ tipo, cliente, items, pedido, observacio
   });
   if (error) throw new Error(error.message);
   return data;
+}
+
+// Corregir o completar las observaciones de un cambio, un pendiente de entrega
+// o una devolución rechazada. Necesita src/utils/devoluciones_v7.sql.
+export async function guardarObservacionesConstancia(id, texto) {
+  const { error } = await supabase.rpc("guardar_observaciones_constancia", {
+    p_id: id,
+    p_texto: texto || null,
+  });
+  if (error) {
+    const falta = /guardar_observaciones_constancia/i.test(error.message || "");
+    throw new Error(
+      falta
+        ? "Falta instalar la función en Supabase (src/utils/devoluciones_v7.sql)."
+        : error.message,
+    );
+  }
 }
 
 export async function marcarConstanciaRealizada(id) {

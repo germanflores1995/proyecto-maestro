@@ -58,27 +58,39 @@ export function BloqueObservaciones({ texto, titulo = "Observaciones", pie }) {
   );
 }
 
-// Bloque editable: el cuadro donde Caja escribe sus propias observaciones.
+// Bloque editable: se lee y se corrige en el mismo lugar.
 // Quien solo puede leer recibe `soloLectura` y ve el texto sin el botón de guardar.
-export function ObservacionesCaja({ valor, onCambio, onGuardar, guardando, guardado, error, pie, soloLectura }) {
-  if (soloLectura) return <BloqueObservaciones texto={valor} titulo="Observaciones de Caja" pie={pie} />;
+export function ObservacionesEditables({
+  titulo = "Observaciones",
+  placeholder = "Dejá acá cualquier aclaración",
+  valor,
+  onCambio,
+  onGuardar,
+  guardando,
+  guardado,
+  error,
+  pie,
+  soloLectura,
+  filas = 2,
+}) {
+  if (soloLectura) return <BloqueObservaciones texto={valor} titulo={titulo} pie={pie} />;
   return (
     <div className="obs-caja">
       <style>{CSS}</style>
       <div className="obs-caja-t">
         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <MessageSquareText size={14} /> Observaciones de Caja
+          <MessageSquareText size={14} /> {titulo}
         </span>
         {pie ? <span style={{ textTransform: "none", letterSpacing: 0, fontWeight: 600, color: "var(--text-muted)" }}>{pie}</span> : null}
       </div>
       <textarea
         className="input"
-        placeholder="Lo que Caja necesite dejar anotado sobre esta nota"
+        placeholder={placeholder}
         value={valor}
         onChange={(e) => onCambio(e.target.value)}
-        rows={2}
+        rows={filas}
         maxLength={1000}
-        aria-label="Observaciones de Caja"
+        aria-label={titulo}
       />
       <div className="obs-caja-acciones">
         <button className="btn btn-ghost" onClick={onGuardar} disabled={guardando}>
@@ -88,6 +100,17 @@ export function ObservacionesCaja({ valor, onCambio, onGuardar, guardando, guard
         {!error && guardado ? <span className="obs-caja-aviso" style={{ color: "var(--success)" }}>Guardado.</span> : null}
       </div>
     </div>
+  );
+}
+
+// El cuadro propio de Caja en las notas de crédito: el mismo bloque, con su título
+export function ObservacionesCaja(props) {
+  return (
+    <ObservacionesEditables
+      titulo="Observaciones de Caja"
+      placeholder="Lo que Caja necesite dejar anotado sobre esta nota"
+      {...props}
+    />
   );
 }
 
